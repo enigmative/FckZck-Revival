@@ -2,6 +2,8 @@
 #import <UIKit/UIKit.h>
 #include <substrate.h>
 #include <mach-o/dyld.h>
+#include <dlfcn.h>
+#include <stdio.h>
 #include <Security/Security.h>
 #include <string.h>
 #import <CommonCrypto/CommonDigest.h>
@@ -1208,7 +1210,7 @@ static CFTypeRef new_CFBundleGetValue(CFBundleRef b, CFStringRef key) {
 %end
 // -------------------------------------------------------------------------
 
-// ---- 1.26.5 / 1.33: keychain failure diagnostics -----------------------------------
+// ---- 1.26.5 / 1.34: keychain failure diagnostics -----------------------------------
 // The log shows "Failed to save server static key" right before the server connection drops.
 // These hooks LOG keychain calls (OSStatus + service/group/account/class/accessible, never values).
 static void FZKeychainLog(const char *fn, CFDictionaryRef q, OSStatus st) {
@@ -1252,60 +1254,80 @@ static void FZInstallKeychainHooks(void) {
     MSHookFunction((void *)SecItemUpdate, (void *)new_SecItemUpdate, (void **)&orig_SecItemUpdate);
     MSHookFunction((void *)SecItemCopyMatching, (void *)new_SecItemCopyMatching, (void **)&orig_SecItemCopyMatching);
     MSHookFunction((void *)SecItemDelete, (void *)new_SecItemDelete, (void **)&orig_SecItemDelete);
-    FZ(@"FckZck 1.33: keychain failure logging installed (+Delete, +class/accessible)");
+    FZ(@"FckZck 1.34: keychain failure logging installed (+Delete, +class/accessible)");
 }
 // -------------------------------------------------------------------------
 
 
-// ---- 1.33: probe WCC/server-static-key symbols (diagnostic only) -------------
+// ---- 1.34: probe WCC/server-static-key symbols (diagnostic only) -------------
 // The failure "Failed to save server static key" comes from WAMSYS C code
 // (_WCCConnectionDefaultDataStoreSaveServerStaticPublicKeyCompletion).
 // We only locate and log matching symbols here; we do NOT hook unknown signatures.
 static void FZProbeWCCSymbols(void) {
-    const char *needles[] = {
-        "ServerStaticPublicKey",
-        "SaveServerStatic",
-        "serverStaticPublicKey",
-        "server_static_public_key",
-        "CompanionReg",
-        "NoiseHandshake",
+    const char *bases[] = {
+        "WCCConnectionDefaultDataStoreSaveServerStaticPublicKeyCompletion",
+        "WCCConnectionDefaultDataStoreSaveServerStaticPublicKey",
         NULL
     };
+    // Varian nama: apa adanya (nama C), satu underscore, dua underscore.
+    // dlsym() mengharapkan nama C (tanpa underscore depan di Mach-O); MSFindSymbol()
+    // mengharapkan nama di symbol table (biasanya pakai underscore depan).
+    const char *prefixes[] = { "", "_", "__" };
+
     const char *appDir = [[[NSBundle mainBundle] bundlePath] UTF8String];
     uint32_t n = _dyld_image_count();
     int found = 0;
+
+    // 1) Log semua image di dalam bundle app agar ketahuan WCC/WAMSYS ada di mana.
     for (uint32_t i = 0; i < n; i++) {
         const char *path = _dyld_get_image_name(i);
         if (!path) continue;
-        // scan app images and WhatsApp/WAMSYS-related images
+        if (appDir && strstr(path, appDir)) {
+            FZ(@"FckZck 1.34: app image: %s", path);
+        }
+    }
+    // Juga log image yang relevan dengan connection stack.
+    for (uint32_t i = 0; i < n; i++) {
+        const char *path = _dyld_get_image_name(i);
+        if (!path) continue;
+        if (strstr(path, "WAMSYS") || strstr(path, "Connection") || strstr(path, "shared_modules") || strstr(path, "WhatsApp")) {
+            FZ(@"FckZck 1.34: relevant image: %s", path);
+        }
+    }
+
+    // 2) dlsym(RTLD_DEFAULT, ...) mencari di semua image yang sudah dimuat.
+    for (int b = 0; bases[b]; b++) {
+        for (int p = 0; p < 3; p++) {
+            char name[256];
+            snprintf(name, sizeof(name), "%s%s", prefixes[p], bases[b]);
+            void *sym = dlsym(RTLD_DEFAULT, name);
+            if (sym) { FZ(@"FckZck 1.34: dlsym found %s at %p", name, sym); found++; }
+        }
+    }
+
+    // 3) MSFindSymbol per image relevan (in-app + WhatsApp/WAMSYS/SharedModules/Connection/shared_modules).
+    for (uint32_t i = 0; i < n; i++) {
+        const char *path = _dyld_get_image_name(i);
+        if (!path) continue;
         BOOL inApp = (appDir && strstr(path, appDir));
-        BOOL relevant = inApp || strstr(path, "WhatsApp") || strstr(path, "WAMSYS") || strstr(path, "SharedModules");
+        BOOL relevant = inApp || strstr(path, "WhatsApp") || strstr(path, "WAMSYS") || strstr(path, "SharedModules") || strstr(path, "Connection") || strstr(path, "shared_modules");
         if (!relevant) continue;
         MSImageRef img = MSGetImageByName(path);
-        if (!img) continue;
-        // direct symbol lookups for the known completion/error path
-        const char *direct[] = {
-            "__WCCConnectionDefaultDataStoreSaveServerStaticPublicKeyCompletion",
-            "_WCCConnectionDefaultDataStoreSaveServerStaticPublicKeyCompletion",
-            "__WCCConnectionDefaultDataStoreSaveServerStaticPublicKey",
-            "_WCCConnectionDefaultDataStoreSaveServerStaticPublicKey",
-            NULL
-        };
-        for (int k = 0; direct[k]; k++) {
-            void *sym = MSFindSymbol(img, direct[k]);
-            if (sym) { FZ(@"FckZck 1.33: found symbol %s at %p in %s", direct[k], sym, path); found++; }
+        if (!img) {
+            FZ(@"FckZck 1.34: MSGetImageByName NULL for %s", path);
+            continue;
+        }
+        for (int b = 0; bases[b]; b++) {
+            for (int p = 0; p < 3; p++) {
+                char name[256];
+                snprintf(name, sizeof(name), "%s%s", prefixes[p], bases[b]);
+                void *sym = MSFindSymbol(img, name);
+                if (sym) { FZ(@"FckZck 1.34: MSFindSymbol found %s at %p in %s", name, sym, path); found++; }
+            }
         }
     }
-    // Also log images that look like the connection stack so we know where to inspect.
-    for (uint32_t i = 0; i < n; i++) {
-        const char *path = _dyld_get_image_name(i);
-        if (!path) continue;
-        if (strstr(path, "WAMSYS") || strstr(path, "Connection") || strstr(path, "shared_modules")) {
-            FZ(@"FckZck 1.33: image: %s", path);
-        }
-    }
-    FZ(@"FckZck 1.33: WCC symbol probe done (found=%d)", found);
-    (void)needles;
+
+    FZ(@"FckZck 1.34: WCC symbol probe done (found=%d)", found);
 }
 // -------------------------------------------------------------------------
 // ---- 1.26.3: expiry / deprecation hooks when SharedModules.framework does not exist ----
