@@ -248,7 +248,7 @@ static BOOL FZIsKnownObjCClass(void *c) {
         count = objc_getClassList(classes, n);
     });
     for (int i = 0; i < count; i++) {
-        if ((void *)classes[i] == c) return YES;
+        if ((__bridge void *)classes[i] == c) return YES;
     }
     return NO;
 }
