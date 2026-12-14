@@ -226,6 +226,226 @@ static void FZDumpDirectories(NSMutableString *out) {
     if (shared) FZAppendWriteTest(out, [shared.path stringByAppendingPathComponent:@"Library/Application Support"], @"fckzck-write-group.txt");
 }
 
+// ---- 1.38: capture the actual NSError behind the save failure --------------
+// The completion function gets the error in x1.  It is the only place that
+// knows why the server static key could not be persisted, so we log every
+// register plus the ObjC description of any object-looking argument.
+static NSString *gSKCompletionSummary = nil;
+
+static NSString *FZDescribeObject(uint64_t p) {
+    if (p < 0x100000000ULL || p > 0x2ffffffffULL) return nil;
+    @try {
+        id o = (id)p;
+        Class c = object_getClass(o);
+        if (!c) return nil;
+        const char *cn = class_getName(c);
+        if (!cn || !*cn) return nil;
+        NSMutableString *s = [NSMutableString stringWithFormat:@"class=%s", cn];
+        if ([o respondsToSelector:@selector(domain)]) [s appendFormat:@" domain=%@", [o domain]];
+        if ([o respondsToSelector:@selector(code)]) [s appendFormat:@" code=%ld", (long)[o code]];
+        if ([o respondsToSelector:@selector(userInfo)]) {
+            NSString *ui = [[o userInfo] description];
+            if (ui.length > 1200) ui = [[ui substringToIndex:1200] stringByAppendingString:@"..."];
+            [s appendFormat:@" userInfo=%@", ui];
+        }
+        NSString *d = [o description];
+        if (d.length > 1200) d = [[d substringToIndex:1200] stringByAppendingString:@"..."];
+        [s appendFormat:@" desc=%@", d];
+        return s;
+    } @catch (NSException *e) {
+        return [NSString stringWithFormat:@"(describe exception %@)", e];
+    }
+}
+
+static void (*orig_FZSKCompletion)(uint64_t, uint64_t, uint64_t, uint64_t,
+                                   uint64_t, uint64_t, uint64_t, uint64_t);
+
+static void new_FZSKCompletion(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
+                               uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
+    // x20/x21 are used by the original body but are not normal arguments.
+    // Capture them now and put them back right before the trampoline runs.
+    register uint64_t r20 __asm__("x20");
+    register uint64_t r21 __asm__("x21");
+    uint64_t s20 = r20, s21 = r21;
+    NSMutableString *s = [NSMutableString stringWithFormat:
+        @"FckZck 1.38: SKCOMPLETE x0=%p x1=%p x2=%p x3=%p x4=%p x5=%p x6=%p x7=%p x20=%p x21=%p",
+        (void *)a0, (void *)a1, (void *)a2, (void *)a3,
+        (void *)a4, (void *)a5, (void *)a6, (void *)a7,
+        (void *)s20, (void *)s21];
+    NSString *d0 = FZDescribeObject(a0);
+    NSString *d1 = FZDescribeObject(a1);
+    if (d0) [s appendFormat:@"\n  obj0 %@", d0];
+    if (d1) [s appendFormat:@"\n  obj1 %@", d1];
+    gSKCompletionSummary = s;
+    FZ(@"%@", s);
+    __asm__ volatile("mov x20, %0" :: "r"(s20));
+    __asm__ volatile("mov x21, %0" :: "r"(s21));
+    orig_FZSKCompletion(a0, a1, a2, a3, a4, a5, a6, a7);
+}
+
+static BOOL FZInstallStaticKeyCompletionHook(MSImageRef image) {
+    if (!image) return NO;
+    uintptr_t base = (uintptr_t)image;
+    uintptr_t target = base + 0x167bb1c; // _WCCConnectionDefaultDataStoreSaveServerStaticPublicKeyCompletion
+    const uint8_t expect[8] = {0xF6, 0x57, 0xBD, 0xA9, 0xF4, 0x4F, 0x01, 0xA9};
+    uint8_t got[8] = {0};
+    if (!FZReadTaskMemory(target, got, sizeof(got)) || memcmp(got, expect, sizeof(got)) != 0) {
+        FZ(@"FckZck 1.38: SK completion prologue mismatch at %p (got %02x %02x %02x %02x %02x %02x %02x %02x)",
+           (void *)target, got[0], got[1], got[2], got[3], got[4], got[5], got[6], got[7]);
+        return NO;
+    }
+    MSHookFunction((void *)target, (void *)new_FZSKCompletion, (void **)&orig_FZSKCompletion);
+    FZ(@"FckZck 1.38: hooked SK completion at %p (base=%p)", (void *)target, (void *)base);
+    return YES;
+}
+
+// Decode the strings referenced by the completion body (offsets from the
+// SharedModules base observed in the 1.37 runtime dump).
+static void FZDumpSharedModulesStrings(MSImageRef image) {
+    if (!image) { FZ(@"FckZck 1.38: string dump skipped (no image)"); return; }
+    uintptr_t base = (uintptr_t)image;
+    struct { uintptr_t off; const char *name; } items[] = {
+        {0x1d60d5b, "s1"},
+        {0x1edc377, "s2"},
+        {0x1edc3b9, "s3"},
+        {0x1ed1812, "s4"},
+    };
+    for (size_t i = 0; i < sizeof(items) / sizeof(items[0]); i++) {
+        char buf[256];
+        memset(buf, 0, sizeof(buf));
+        if (!FZReadTaskMemory(base + items[i].off, buf, sizeof(buf) - 1)) {
+            FZ(@"FckZck 1.38: string %s @+0x%lx read FAILED", items[i].name, (unsigned long)items[i].off);
+            continue;
+        }
+        buf[sizeof(buf) - 1] = 0;
+        size_t n = strlen(buf);
+        FZ(@"FckZck 1.38: string %s @+0x%lx len=%zu: %s", items[i].name,
+           (unsigned long)items[i].off, n, buf);
+    }
+}
+
+static void FZAppendFileHex(NSMutableString *out, NSString *path, NSUInteger maxBytes) {
+    NSData *d = [NSData dataWithContentsOfFile:path];
+    if (!d) { [out appendFormat:@"HEX %@ -> (unreadable)\n", path]; return; }
+    NSUInteger n = MIN(d.length, maxBytes);
+    [out appendFormat:@"HEX %@ (%lu bytes) ", path, (unsigned long)d.length];
+    const uint8_t *b = (const uint8_t *)d.bytes;
+    for (NSUInteger i = 0; i < n; i++) [out appendFormat:@"%02x", b[i]];
+    if (d.length > n) [out appendString:@"..."];
+    [out appendString:@"\n"];
+}
+
+// Copies the protected app-group store files into Documents so backup2/AFC can
+// retrieve them (the group root and WAL/SHM files are excluded from backups).
+static void FZDumpDataStoreArtifacts(NSMutableString *out) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSURL *shared = [fm containerURLForSecurityApplicationGroupIdentifier:@"group.net.whatsapp.WhatsApp.shared"];
+    if (!shared) { [out appendString:@"ARTIFACTS: no group.net.whatsapp.WhatsApp.shared container\n"]; return; }
+    NSString *base = shared.path;
+    NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+    if (!docs) return;
+    NSArray *names = @[@"LocalKeyValue.sqlite", @"LocalKeyValue.sqlite-wal", @"LocalKeyValue.sqlite-shm",
+                       @"Axolotl.sqlite", @"Axolotl.sqlite-wal", @"Axolotl.sqlite-shm",
+                       @"cck.dat", @"connection.dlock", @"consumer_version"];
+    for (NSString *n in names) {
+        NSString *src = [base stringByAppendingPathComponent:n];
+        NSDictionary *a = [fm attributesOfItemAtPath:src error:nil];
+        if (!a) { [out appendFormat:@"COPY %@ -> (missing)\n", n]; continue; }
+        NSString *dst = [docs stringByAppendingPathComponent:[@"pull-" stringByAppendingString:n]];
+        [fm removeItemAtPath:dst error:nil];
+        NSError *e = nil;
+        BOOL ok = [fm copyItemAtPath:src toPath:dst error:&e];
+        [out appendFormat:@"COPY %@ -> %d size=%@ perm=%@ err=%@\n", n, ok,
+            a[NSFileSize], a[NSFilePosixPermissions], e ? e : @"(null)"];
+    }
+    NSString *dlock = [base stringByAppendingPathComponent:@"connection.dlock"];
+    NSData *dd = [NSData dataWithContentsOfFile:dlock];
+    if (dd) {
+        NSString *txt = [[NSString alloc] initWithData:dd encoding:NSUTF8StringEncoding];
+        [out appendFormat:@"DLOCK text: %@\n", txt ? txt : @"(non-UTF8)"];
+        FZAppendFileHex(out, dlock, 64);
+    }
+    FZAppendFileHex(out, [base stringByAppendingPathComponent:@"cck.dat"], 64);
+    FZAppendFileHex(out, [base stringByAppendingPathComponent:@"LocalKeyValue.sqlite"], 64);
+    FZAppendFileHex(out, [base stringByAppendingPathComponent:@"LocalKeyValue.sqlite-wal"], 64);
+}
+
+// The app group's Library/Application Support folder is missing on this
+// install.  Recreate the standard folders and log the result; if the data
+// store was failing because the parent folder was gone, this alone fixes it.
+static void FZEnsureDataStoreDirectories(void) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray *groups = @[@"group.net.whatsapp.WhatsApp.shared",
+                        @"group.net.whatsapp.WhatsApp.private"];
+    for (NSString *g in groups) {
+        NSURL *u = [fm containerURLForSecurityApplicationGroupIdentifier:g];
+        if (!u) { FZ(@"FckZck 1.38: ensure %@ -> no container", g); continue; }
+        NSString *p = [u.path stringByAppendingPathComponent:@"Library/Application Support"];
+        NSError *e = nil;
+        BOOL ok = [fm createDirectoryAtPath:p withIntermediateDirectories:YES attributes:nil error:&e];
+        BOOL isDir = NO;
+        BOOL ex = [fm fileExistsAtPath:p isDirectory:&isDir];
+        FZ(@"FckZck 1.38: ensure %@ -> %@ ok=%d exists=%d dir=%d err=%@",
+           g, p, ok, ex, isDir, e ? e : @"(null)");
+    }
+}
+
+// WADataStore.PersistentKeyValueStoreCache is the ObjC-visible KV cache.  A
+// failed synchronize here is a prime suspect for the static-key save error.
+static BOOL (*orig_kvSynchronize)(id, SEL, NSError **);
+static BOOL new_kvSynchronize(id self, SEL _cmd, NSError **err) {
+    BOOL r = orig_kvSynchronize(self, _cmd, err);
+    if (!r || (err && *err)) {
+        FZ(@"FckZck 1.38: KVStoreCache synchronize ok=%d err=%@", r, (err && *err) ? *err : @"(null)");
+    }
+    return r;
+}
+
+static void (*orig_kvSetData)(id, SEL, id, id);
+static void new_kvSetData(id self, SEL _cmd, id data, id key) {
+    @try {
+        NSString *k = [key isKindOfClass:[NSString class]] ? key : [key description];
+        if (k && ([k rangeOfString:@"static" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                  [k rangeOfString:@"server" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                  [k rangeOfString:@"connection" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
+            NSUInteger len = [data isKindOfClass:[NSData class]] ? [(NSData *)data length] : 0;
+            FZ(@"FckZck 1.38: KVStoreCache setData key=%@ len=%lu class=%@", k, (unsigned long)len, [data class]);
+        }
+    } @catch (NSException *e) {}
+    orig_kvSetData(self, _cmd, data, key);
+}
+
+static BOOL FZInstallKVStoreCacheHooks(void) {
+    static BOOL done = NO;
+    if (done) return YES;
+    Class target = nil;
+    int count = objc_getClassList(NULL, 0);
+    if (count > 0) {
+        Class *classes = (Class *)malloc(sizeof(Class) * (size_t)count);
+        if (classes) {
+            count = objc_getClassList(classes, count);
+            for (int i = 0; i < count; i++) {
+                const char *n = class_getName(classes[i]);
+                if (n && strstr(n, "PersistentKeyValueStoreCache")) { target = classes[i]; break; }
+            }
+            free(classes);
+        }
+    }
+    if (!target) { FZ(@"FckZck 1.38: PersistentKeyValueStoreCache not found yet"); return NO; }
+    SEL s1 = sel_registerName("synchronizeWithError:");
+    if (class_getInstanceMethod(target, s1)) {
+        MSHookMessageEx(target, s1, (IMP)new_kvSynchronize, (IMP *)&orig_kvSynchronize);
+        FZ(@"FckZck 1.38: hooked %s synchronizeWithError:", class_getName(target));
+    }
+    SEL s2 = sel_registerName("setData:forKey:");
+    if (class_getInstanceMethod(target, s2)) {
+        MSHookMessageEx(target, s2, (IMP)new_kvSetData, (IMP *)&orig_kvSetData);
+        FZ(@"FckZck 1.38: hooked %s setData:forKey:", class_getName(target));
+    }
+    done = YES;
+    return YES;
+}
+
 static void FZDumpStaticKeyFailure(NSString *logLine) {
     static BOOL done = NO;
     if (done) return;
@@ -233,8 +453,9 @@ static void FZDumpStaticKeyFailure(NSString *logLine) {
     void *bt[80];
     int n = backtrace(bt, 80);
     NSMutableString *out = [NSMutableString string];
-    [out appendFormat:@"FckZck 1.37 static-key failure dump\nDate: %@\nPID: %d\nFrames: %d\nLOG: %@\n\n",
+    [out appendFormat:@"FckZck 1.38 static-key failure dump\nDate: %@\nPID: %d\nFrames: %d\nLOG: %@\n\n",
         [NSDate date], getpid(), n, logLine ? logLine : @"(nil)"];
+    if (gSKCompletionSummary) [out appendFormat:@"CAPTURED %@\n\n", gSKCompletionSummary];
     int dumped = 0;
     for (int i = 0; i < n; i++) {
         Dl_info info; memset(&info, 0, sizeof(info));
@@ -268,13 +489,15 @@ static void FZDumpStaticKeyFailure(NSString *logLine) {
     }
     [out appendString:@"\n===== DIRECTORIES =====\n"];
     FZDumpDirectories(out);
+    [out appendString:@"\n===== DATA STORE ARTIFACTS =====\n"];
+    FZDumpDataStoreArtifacts(out);
     NSString *dir = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
     NSString *path = [dir stringByAppendingPathComponent:@"fckzck-bt.txt"];
     NSError *e = nil;
     BOOL ok = [out writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:&e];
     BOOL okMedia = [out writeToFile:@"/var/mobile/Media/Downloads/fckzck-bt.txt"
                           atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    FZ(@"FckZck 1.37: static-key dump written=%d media=%d path=%@ bytes=%lu err=%@",
+    FZ(@"FckZck 1.38: static-key dump written=%d media=%d path=%@ bytes=%lu err=%@",
        ok, okMedia, path, (unsigned long)out.length, e ? e : @"(null)");
 }
 // -------------------------------------------------------------------------
@@ -1317,7 +1540,7 @@ static CFTypeRef new_CFBundleGetValue(CFBundleRef b, CFStringRef key) {
     BOOL suspicious = ([path rangeOfString:@"static" options:NSCaseInsensitiveSearch].location != NSNotFound ||
                        [path rangeOfString:@"server" options:NSCaseInsensitiveSearch].location != NSNotFound ||
                        [path rangeOfString:@"wcc" options:NSCaseInsensitiveSearch].location != NSNotFound);
-    if (!r || suspicious) FZ(@"FckZck 1.37: NSData write path=%@ ok=%d opts=0x%lx error=%@", path, r, (unsigned long)mask, errorPtr ? *errorPtr : nil);
+    if (!r || suspicious) FZ(@"FckZck 1.38: NSData write path=%@ ok=%d opts=0x%lx error=%@", path, r, (unsigned long)mask, errorPtr ? *errorPtr : nil);
     return r;
 }
 - (BOOL)writeToFile:(NSString *)path atomically:(BOOL)useAuxiliaryFile {
@@ -1673,7 +1896,7 @@ static void FZHookExpiryMethods(void) {
 
 %ctor {
     FZLoadConfig();
-    FZ(@"FckZck 1.37: diagnostics build loaded (static-key backtrace + dir dump)");
+    FZ(@"FckZck 1.38: diagnostics build loaded (SK completion error capture + strings + store copy)");
     // 1.32: request full history from the primary. Protobuf classes may be
     // registered lazily, so retry a few times.
     FZInstallFullSyncHooks();
@@ -1695,7 +1918,29 @@ static void FZHookExpiryMethods(void) {
         FZ(@"FckZck: bundle version spoof=%d -> %@ (real short=%@ build=%@)", gSpoofBundle, gBundleVer, real[@"CFBundleShortVersionString"], real[@"CFBundleVersion"]);
         MSHookFunction((void *)CFBundleGetValueForInfoDictionaryKey, (void *)new_CFBundleGetValue, (void **)&orig_CFBundleGetValue);
     }
-    FZ(@"FckZck 1.37 compatibility build loaded in %@", [[NSBundle mainBundle] bundleIdentifier]);
+    FZ(@"FckZck 1.38 compatibility build loaded in %@", [[NSBundle mainBundle] bundleIdentifier]);
+    FZEnsureDataStoreDirectories();
+    FZDumpSharedModulesStrings(image);
+    if (!FZInstallStaticKeyCompletionHook(image)) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (!FZInstallStaticKeyCompletionHook(image)) FZ(@"FckZck 1.38: SK completion hook still not installed");
+        });
+    }
+    if (!FZInstallKVStoreCacheHooks()) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (!FZInstallKVStoreCacheHooks()) FZ(@"FckZck 1.38: KVStoreCache hooks still not installed");
+        });
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        NSMutableString *snap = [NSMutableString string];
+        FZDumpDataStoreArtifacts(snap);
+        NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+        NSString *p = [docs stringByAppendingPathComponent:@"fckzck-datastore.txt"];
+        NSError *e = nil;
+        BOOL ok = [snap writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:&e];
+        FZ(@"FckZck 1.38: datastore snapshot ok=%d path=%@ bytes=%lu err=%@",
+           ok, p, (unsigned long)snap.length, e ? e : @"(null)");
+    });
     if (!FZInstallUserAgentHooks()) {
         FZ(@"FckZck: WAPBClientPayload_UserAgent not found yet, retrying in 3s");
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -1747,29 +1992,41 @@ static void FZHookExpiryMethods(void) {
 // 1.37: extra file-failure logging for the static-key data store.  The NSData
 // writes are already logged by the 1.26.6 hook above; here we add the higher
 // level NSFileManager operations that can fail before any NSData write.
+%hook NSManagedObjectContext
+
+- (BOOL)save:(NSError **)error {
+	BOOL r = %orig;
+	if (!r || (error && *error)) {
+		FZ(@"FckZck 1.38: CoreData save ok=%d err=%@", r, (error && *error) ? *error : @"(null)");
+	}
+	return r;
+}
+
+%end
+
 %hook NSFileManager
 
 - (BOOL)createFileAtPath:(NSString *)path contents:(NSData *)data attributes:(NSDictionary *)attr {
 	BOOL r = %orig;
-	if (!r) FZ(@"FckZck 1.37: NSFileManager createFile FAILED path=%@ errno=%d", path, errno);
+	if (!r) FZ(@"FckZck 1.38: NSFileManager createFile FAILED path=%@ errno=%d", path, errno);
 	return r;
 }
 
 - (BOOL)createDirectoryAtPath:(NSString *)path withIntermediateDirectories:(BOOL)create attributes:(NSDictionary *)attributes error:(NSError **)err {
 	BOOL r = %orig;
-	if (!r) FZ(@"FckZck 1.37: NSFileManager createDir FAILED path=%@ err=%@", path, (err && *err) ? *err : @"(null)");
+	if (!r) FZ(@"FckZck 1.38: NSFileManager createDir FAILED path=%@ err=%@", path, (err && *err) ? *err : @"(null)");
 	return r;
 }
 
 - (BOOL)moveItemAtPath:(NSString *)src toPath:(NSString *)dst error:(NSError **)err {
 	BOOL r = %orig;
-	if (!r) FZ(@"FckZck 1.37: NSFileManager move FAILED %@ -> %@ err=%@", src, dst, (err && *err) ? *err : @"(null)");
+	if (!r) FZ(@"FckZck 1.38: NSFileManager move FAILED %@ -> %@ err=%@", src, dst, (err && *err) ? *err : @"(null)");
 	return r;
 }
 
 - (BOOL)removeItemAtPath:(NSString *)path error:(NSError **)err {
 	BOOL r = %orig;
-	if (!r) FZ(@"FckZck 1.37: NSFileManager remove FAILED path=%@ err=%@", path, (err && *err) ? *err : @"(null)");
+	if (!r) FZ(@"FckZck 1.38: NSFileManager remove FAILED path=%@ err=%@", path, (err && *err) ? *err : @"(null)");
 	return r;
 }
 
