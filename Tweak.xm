@@ -2418,7 +2418,21 @@ static void FZHookExpiryMethods(void) {
 - (BOOL)save:(NSError **)error {
 	BOOL r = %orig;
 	if (!r || (error && *error)) {
-		FZ(@"FckZck 1.41: CoreData save ok=%d err=%@", r, (error && *error) ? *error : @"(null)");
+		static int fails = 0;
+		if (fails < 10) {
+			fails++;
+			FZ(@"FckZck 1.41: CoreData save ok=%d ctx=%@ err=%@", r, self, (error && *error) ? *error : @"(null)");
+			void *bt[20];
+			int n = backtrace(bt, 20);
+			NSMutableString *s = [NSMutableString string];
+			for (int i = 0; i < n && i <= 12; i++) {
+				Dl_info info; memset(&info, 0, sizeof(info));
+				const char *nm = "?";
+				if (dladdr(bt[i], &info) && info.dli_sname) nm = info.dli_sname;
+				[s appendFormat:@" [%d]%s", i, nm];
+			}
+			FZ(@"FckZck 1.41: CoreData save bt:%@", s);
+		}
 	}
 	return r;
 }
@@ -2448,33 +2462,6 @@ static void FZHookExpiryMethods(void) {
 - (BOOL)removeItemAtPath:(NSString *)path error:(NSError **)err {
 	BOOL r = %orig;
 	if (!r) FZ(@"FckZck 1.41: NSFileManager remove FAILED path=%@ err=%@", path, (err && *err) ? *err : @"(null)");
-	return r;
-}
-
-%end
-
-%hook NSManagedObjectContext
-
-- (BOOL)save:(NSError **)error {
-	BOOL r = %orig;
-	if (!r) {
-		static int fails = 0;
-		if (fails < 10) {
-			fails++;
-			NSError *e = (error && *error) ? *error : nil;
-			FZ(@"FckZck 1.41: NSManagedObjectContext save FAILED ctx=%@ err=%@", self, e ? (id)e : @"(null)");
-			void *bt[20];
-			int n = backtrace(bt, 20);
-			NSMutableString *s = [NSMutableString string];
-			for (int i = 0; i < n && i <= 12; i++) {
-				Dl_info info; memset(&info, 0, sizeof(info));
-				const char *nm = "?";
-				if (dladdr(bt[i], &info) && info.dli_sname) nm = info.dli_sname;
-				[s appendFormat:@" [%d]%s", i, nm];
-			}
-			FZ(@"FckZck 1.41: MOC save bt:%@", s);
-		}
-	}
 	return r;
 }
 
