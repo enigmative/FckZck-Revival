@@ -264,9 +264,9 @@ static void new_FZSKCompletion(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a
                                uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
     // x20/x21 are used by the original body but are not normal arguments.
     // Capture them now and put them back right before the trampoline runs.
-    register uint64_t r20 __asm__("x20");
-    register uint64_t r21 __asm__("x21");
-    uint64_t s20 = r20, s21 = r21;
+    uint64_t s20 = 0, s21 = 0;
+    __asm__ volatile("mov %0, x20" : "=r"(s20));
+    __asm__ volatile("mov %0, x21" : "=r"(s21));
     NSMutableString *s = [NSMutableString stringWithFormat:
         @"FckZck 1.38: SKCOMPLETE x0=%p x1=%p x2=%p x3=%p x4=%p x5=%p x6=%p x7=%p x20=%p x21=%p",
         (void *)a0, (void *)a1, (void *)a2, (void *)a3,
