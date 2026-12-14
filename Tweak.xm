@@ -1,4 +1,4 @@
-#import <Foundation/Foundation.h>
+﻿#import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #include <substrate.h>
 #include <mach-o/dyld.h>
@@ -1076,7 +1076,7 @@ static BOOL FZInstallSignalHooks(void) {
 // -------------------------------------------------------------------------
 
 // ---- Info.plist version spoof (CFBundleShortVersionString / CFBundleVersion) ----
-// Some in-app checks (e.g. "tu teléfono ya no es compatible" when sending) read the version from
+// Some in-app checks (e.g. "tu telÃ©fono ya no es compatible" when sending) read the version from
 // the bundle's Info.plist. Make them report the spoofed version too (e.g. 26.38.74).
 // plist key spoofBundleVersion (bool, default YES) turns it off.
 static BOOL gSpoofBundle = YES;
@@ -1210,10 +1210,32 @@ static CFTypeRef new_CFBundleGetValue(CFBundleRef b, CFStringRef key) {
 %end
 // -------------------------------------------------------------------------
 
-// ---- 1.26.5 / 1.34: keychain failure diagnostics -----------------------------------
+// ---- 1.26.5 / 1.35: keychain failure diagnostics -----------------------------------
 // The log shows "Failed to save server static key" right before the server connection drops.
 // These hooks LOG keychain calls (OSStatus + service/group/account/class/accessible, never values).
-static void FZKeychainLog(const char *fn, CFDictionaryRef q, OSStatus st) {
+static BOOL FZKeychainQueryRelevant(CFDictionaryRef q) {
+    if (!q) return NO;
+    NSDictionary *d = (__bridge NSDictionary *)q;
+    NSMutableString *hay = [NSMutableString string];
+    for (id key in @[(__bridge id)kSecAttrService, (__bridge id)kSecAttrAccessGroup, (__bridge id)kSecAttrAccount,
+                     (__bridge id)kSecAttrLabel, (__bridge id)kSecAttrGeneric, (__bridge id)kSecAttrDescription]) {
+        id v = d[key];
+        if (!v) continue;
+        if ([v isKindOfClass:[NSString class]]) [hay appendFormat:@" %@", v];
+        else if ([v isKindOfClass:[NSData class]]) {
+            NSString *s = [[NSString alloc] initWithData:(NSData *)v encoding:NSUTF8StringEncoding];
+            if (s) [hay appendFormat:@" %@", s];
+        } else {
+            [hay appendFormat:@" %@", v];
+        }
+    }
+    NSString *lc = [hay lowercaseString];
+    for (NSString *needle in @[@"static", @"server", @"noise", @"wcc", @"companion", @"identity", @"adv", @"registration", @"lthash", @"signal"]) {
+        if ([lc containsString:needle]) return YES;
+    }
+    return NO;
+}
+static void FZKeychainLog(const char *fn, CFDictionaryRef q, OSStatus st, BOOL relevant) {
     NSDictionary *d = (__bridge NSDictionary *)q;
     id svc = d[(__bridge id)kSecAttrService];
     id grp = d[(__bridge id)kSecAttrAccessGroup];
@@ -1221,32 +1243,36 @@ static void FZKeychainLog(const char *fn, CFDictionaryRef q, OSStatus st) {
     id cls = d[(__bridge id)kSecClass];
     id accs = d[(__bridge id)kSecAttrAccessible];
     id sync = d[(__bridge id)kSecAttrSynchronizable];
-    FZ(@"FckZck: Keychain %s status=%d class=%@ service=%@ group=%@ account=%@ accessible=%@ sync=%@",
-       fn, (int)st, cls, svc, grp, FZMask([NSString stringWithFormat:@"%@", acc]), accs, sync);
+    FZ(@"FckZck: Keychain %s%s status=%d class=%@ service=%@ group=%@ account=%@ accessible=%@ sync=%@",
+       fn, relevant ? " [relevant]" : "", (int)st, cls, svc, grp, FZMask([NSString stringWithFormat:@"%@", acc]), accs, sync);
 }
 static int gKcLogged = 0;
 static OSStatus (*orig_SecItemAdd)(CFDictionaryRef, CFTypeRef *);
 static OSStatus new_SecItemAdd(CFDictionaryRef a, CFTypeRef *r) {
     OSStatus s = orig_SecItemAdd(a, r);
-    if (s != errSecSuccess || gKcLogged++ < 200) FZKeychainLog("SecItemAdd", a, s);
+    BOOL relevant = FZKeychainQueryRelevant(a);
+    if (s != errSecSuccess || relevant || gKcLogged++ < 200) FZKeychainLog("SecItemAdd", a, s, relevant);
     return s;
 }
 static OSStatus (*orig_SecItemUpdate)(CFDictionaryRef, CFDictionaryRef);
 static OSStatus new_SecItemUpdate(CFDictionaryRef q, CFDictionaryRef u) {
     OSStatus s = orig_SecItemUpdate(q, u);
-    if (s != errSecSuccess || gKcLogged++ < 200) FZKeychainLog("SecItemUpdate", q, s);
+    BOOL relevant = FZKeychainQueryRelevant(q) || FZKeychainQueryRelevant(u);
+    if (s != errSecSuccess || relevant || gKcLogged++ < 200) FZKeychainLog("SecItemUpdate", q, s, relevant);
     return s;
 }
 static OSStatus (*orig_SecItemCopyMatching)(CFDictionaryRef, CFTypeRef *);
 static OSStatus new_SecItemCopyMatching(CFDictionaryRef q, CFTypeRef *r) {
     OSStatus s = orig_SecItemCopyMatching(q, r);
-    if (s != errSecSuccess && s != errSecItemNotFound) FZKeychainLog("SecItemCopyMatching", q, s);
+    BOOL relevant = FZKeychainQueryRelevant(q);
+    if (s != errSecSuccess ? (s != errSecItemNotFound) : relevant) FZKeychainLog("SecItemCopyMatching", q, s, relevant);
     return s;
 }
 static OSStatus (*orig_SecItemDelete)(CFDictionaryRef);
 static OSStatus new_SecItemDelete(CFDictionaryRef q) {
     OSStatus s = orig_SecItemDelete(q);
-    if (s != errSecSuccess && s != errSecItemNotFound) FZKeychainLog("SecItemDelete", q, s);
+    BOOL relevant = FZKeychainQueryRelevant(q);
+    if (s != errSecSuccess ? (s != errSecItemNotFound) : relevant) FZKeychainLog("SecItemDelete", q, s, relevant);
     return s;
 }
 static void FZInstallKeychainHooks(void) {
@@ -1254,15 +1280,69 @@ static void FZInstallKeychainHooks(void) {
     MSHookFunction((void *)SecItemUpdate, (void *)new_SecItemUpdate, (void **)&orig_SecItemUpdate);
     MSHookFunction((void *)SecItemCopyMatching, (void *)new_SecItemCopyMatching, (void **)&orig_SecItemCopyMatching);
     MSHookFunction((void *)SecItemDelete, (void *)new_SecItemDelete, (void **)&orig_SecItemDelete);
-    FZ(@"FckZck 1.34: keychain failure logging installed (+Delete, +class/accessible)");
+    FZ(@"FckZck 1.35: keychain logging installed (failures + relevant-success for static/server/noise/wcc/companion/identity/adv/registration/lthash/signal)");
 }
 // -------------------------------------------------------------------------
 
 
-// ---- 1.34: probe WCC/server-static-key symbols (diagnostic only) -------------
+// ---- 1.35: probe WCC/server-static-key symbols (diagnostic only) -------------
 // The failure "Failed to save server static key" comes from WAMSYS C code
 // (_WCCConnectionDefaultDataStoreSaveServerStaticPublicKeyCompletion).
 // We only locate and log matching symbols here; we do NOT hook unknown signatures.
+static void FZDumpWCCSelectors(void) {
+    const char *needles[] = {"WCCConnectionDefault", "WCCAuthKeyStore", "WCCCompanionReg", "WACompanionReg", "CompanionRegistration", NULL};
+    const char *appDir = [[[NSBundle mainBundle] bundlePath] UTF8String];
+    uint32_t nimg = _dyld_image_count();
+    int classCount = 0;
+    for (uint32_t i = 0; i < nimg; i++) {
+        const char *path = _dyld_get_image_name(i);
+        if (!path || !appDir || !strstr(path, appDir)) continue;
+        unsigned int cc = 0;
+        const char **names = objc_copyClassNamesForImage(path, &cc);
+        if (!names) continue;
+        for (unsigned int j = 0; j < cc; j++) {
+            const char *cname = names[j];
+            if (!cname) continue;
+            BOOL match = NO;
+            for (int k = 0; needles[k]; k++) { if (strstr(cname, needles[k])) { match = YES; break; } }
+            if (!match) continue;
+            Class c = objc_getClass(cname);
+            if (!c) { continue; }
+            classCount++;
+            FZ(@"FckZck 1.35: WCC class dump: %s (image=%s)", cname, path);
+            unsigned int mc = 0;
+            Method *methods = class_copyMethodList(c, &mc);
+            for (unsigned int m = 0; m < mc; m++) {
+                SEL sel = method_getName(methods[m]);
+                const char *sn = sel_getName(sel);
+                const char *enc = method_getTypeEncoding(methods[m]);
+                if (!sn) continue;
+                BOOL interesting = strstr(sn, "erverStatic") || strstr(sn, "taticKey") || strstr(sn, "oise") || strstr(sn, "ompanionReg") || strstr(sn, "egistr") || strstr(sn, "andshake") || strstr(sn, "WCC");
+                if (interesting) {
+                    FZ(@"FckZck 1.35:  sel -[%s %s] enc=%s", cname, sn, enc ? enc : "?");
+                }
+            }
+            if (methods) free(methods);
+            // also meta/class methods
+            unsigned int cmc = 0;
+            Method *cmethods = class_copyMethodList(object_getClass((id)c), &cmc);
+            for (unsigned int m = 0; m < cmc; m++) {
+                SEL sel = method_getName(cmethods[m]);
+                const char *sn = sel_getName(sel);
+                const char *enc = method_getTypeEncoding(cmethods[m]);
+                if (!sn) continue;
+                BOOL interesting = strstr(sn, "erverStatic") || strstr(sn, "taticKey") || strstr(sn, "oise") || strstr(sn, "ompanionReg") || strstr(sn, "egistr") || strstr(sn, "andshake") || strstr(sn, "WCC");
+                if (interesting) {
+                    FZ(@"FckZck 1.35:  sel +[%s %s] enc=%s", cname, sn, enc ? enc : "?");
+                }
+            }
+            if (cmethods) free(cmethods);
+        }
+        free(names);
+    }
+    FZ(@"FckZck 1.35: WCC selector dump done (classes=%d)", classCount);
+}
+
 static void FZProbeWCCSymbols(void) {
     const char *bases[] = {
         "WCCConnectionDefaultDataStoreSaveServerStaticPublicKeyCompletion",
@@ -1283,7 +1363,7 @@ static void FZProbeWCCSymbols(void) {
         const char *path = _dyld_get_image_name(i);
         if (!path) continue;
         if (appDir && strstr(path, appDir)) {
-            FZ(@"FckZck 1.34: app image: %s", path);
+            FZ(@"FckZck 1.35: app image: %s", path);
         }
     }
     // Juga log image yang relevan dengan connection stack.
@@ -1291,7 +1371,7 @@ static void FZProbeWCCSymbols(void) {
         const char *path = _dyld_get_image_name(i);
         if (!path) continue;
         if (strstr(path, "WAMSYS") || strstr(path, "Connection") || strstr(path, "shared_modules") || strstr(path, "WhatsApp")) {
-            FZ(@"FckZck 1.34: relevant image: %s", path);
+            FZ(@"FckZck 1.35: relevant image: %s", path);
         }
     }
 
@@ -1301,7 +1381,7 @@ static void FZProbeWCCSymbols(void) {
             char name[256];
             snprintf(name, sizeof(name), "%s%s", prefixes[p], bases[b]);
             void *sym = dlsym(RTLD_DEFAULT, name);
-            if (sym) { FZ(@"FckZck 1.34: dlsym found %s at %p", name, sym); found++; }
+            if (sym) { FZ(@"FckZck 1.35: dlsym found %s at %p", name, sym); found++; }
         }
     }
 
@@ -1314,7 +1394,7 @@ static void FZProbeWCCSymbols(void) {
         if (!relevant) continue;
         MSImageRef img = MSGetImageByName(path);
         if (!img) {
-            FZ(@"FckZck 1.34: MSGetImageByName NULL for %s", path);
+            FZ(@"FckZck 1.35: MSGetImageByName NULL for %s", path);
             continue;
         }
         for (int b = 0; bases[b]; b++) {
@@ -1322,12 +1402,12 @@ static void FZProbeWCCSymbols(void) {
                 char name[256];
                 snprintf(name, sizeof(name), "%s%s", prefixes[p], bases[b]);
                 void *sym = MSFindSymbol(img, name);
-                if (sym) { FZ(@"FckZck 1.34: MSFindSymbol found %s at %p in %s", name, sym, path); found++; }
+                if (sym) { FZ(@"FckZck 1.35: MSFindSymbol found %s at %p in %s", name, sym, path); found++; }
             }
         }
     }
 
-    FZ(@"FckZck 1.34: WCC symbol probe done (found=%d)", found);
+    FZ(@"FckZck 1.35: WCC symbol probe done (found=%d)", found);
 }
 // -------------------------------------------------------------------------
 // ---- 1.26.3: expiry / deprecation hooks when SharedModules.framework does not exist ----
@@ -1427,6 +1507,7 @@ static void FZHookExpiryMethods(void) {
     });
     FZInstallKeychainHooks();
     FZProbeWCCSymbols();
+    FZDumpWCCSelectors();
     {
         NSDictionary *bcfg = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/Preferences/com.ifilipis.fckzck.plist"];
         id sp = bcfg[@"spoofBundleVersion"];
@@ -1618,3 +1699,4 @@ static void FZHookExpiryMethods(void) {
 }
 
 %end
+
