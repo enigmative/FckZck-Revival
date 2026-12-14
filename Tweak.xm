@@ -235,7 +235,7 @@ static NSString *gSKCompletionSummary = nil;
 static NSString *FZDescribeObject(uint64_t p) {
     if (p < 0x100000000ULL || p > 0x2ffffffffULL) return nil;
     @try {
-        id o = (id)p;
+        id o = (__bridge id)(void *)(uintptr_t)p;
         Class c = object_getClass(o);
         if (!c) return nil;
         const char *cn = class_getName(c);
@@ -1920,27 +1920,6 @@ static void FZHookExpiryMethods(void) {
     }
     FZ(@"FckZck 1.38 compatibility build loaded in %@", [[NSBundle mainBundle] bundleIdentifier]);
     FZEnsureDataStoreDirectories();
-    FZDumpSharedModulesStrings(image);
-    if (!FZInstallStaticKeyCompletionHook(image)) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (!FZInstallStaticKeyCompletionHook(image)) FZ(@"FckZck 1.38: SK completion hook still not installed");
-        });
-    }
-    if (!FZInstallKVStoreCacheHooks()) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (!FZInstallKVStoreCacheHooks()) FZ(@"FckZck 1.38: KVStoreCache hooks still not installed");
-        });
-    }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        NSMutableString *snap = [NSMutableString string];
-        FZDumpDataStoreArtifacts(snap);
-        NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
-        NSString *p = [docs stringByAppendingPathComponent:@"fckzck-datastore.txt"];
-        NSError *e = nil;
-        BOOL ok = [snap writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:&e];
-        FZ(@"FckZck 1.38: datastore snapshot ok=%d path=%@ bytes=%lu err=%@",
-           ok, p, (unsigned long)snap.length, e ? e : @"(null)");
-    });
     if (!FZInstallUserAgentHooks()) {
         FZ(@"FckZck: WAPBClientPayload_UserAgent not found yet, retrying in 3s");
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -1979,6 +1958,28 @@ static void FZHookExpiryMethods(void) {
         FZHookExpiryMethods();
         return;
     }
+
+    FZDumpSharedModulesStrings(image);
+    if (!FZInstallStaticKeyCompletionHook(image)) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (!FZInstallStaticKeyCompletionHook(image)) FZ(@"FckZck 1.38: SK completion hook still not installed");
+        });
+    }
+    if (!FZInstallKVStoreCacheHooks()) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (!FZInstallKVStoreCacheHooks()) FZ(@"FckZck 1.38: KVStoreCache hooks still not installed");
+        });
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        NSMutableString *snap = [NSMutableString string];
+        FZDumpDataStoreArtifacts(snap);
+        NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+        NSString *p = [docs stringByAppendingPathComponent:@"fckzck-datastore.txt"];
+        NSError *e = nil;
+        BOOL ok = [snap writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:&e];
+        FZ(@"FckZck 1.38: datastore snapshot ok=%d path=%@ bytes=%lu err=%@",
+           ok, p, (unsigned long)snap.length, e ? e : @"(null)");
+    });
 
     hookSymbol(image, "_WAAppExpirationDate", (void *)&_new_WAAppExpirationDate, (void **)&_orig_WAAppExpirationDate);
     hookSymbol(image, "_WABuildDate", (void *)&_new_WABuildDate, (void **)&_orig_WABuildDate);
