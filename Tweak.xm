@@ -1208,27 +1208,31 @@ static CFTypeRef new_CFBundleGetValue(CFBundleRef b, CFStringRef key) {
 %end
 // -------------------------------------------------------------------------
 
-// ---- 1.26.5: keychain failure diagnostics -----------------------------------
+// ---- 1.26.5 / 1.33: keychain failure diagnostics -----------------------------------
 // The log shows "Failed to save server static key" right before the server connection drops.
-// These hooks only LOG failed keychain calls (OSStatus + service/group/account, never the values).
+// These hooks LOG keychain calls (OSStatus + service/group/account/class/accessible, never values).
 static void FZKeychainLog(const char *fn, CFDictionaryRef q, OSStatus st) {
     NSDictionary *d = (__bridge NSDictionary *)q;
     id svc = d[(__bridge id)kSecAttrService];
     id grp = d[(__bridge id)kSecAttrAccessGroup];
     id acc = d[(__bridge id)kSecAttrAccount];
-    FZ(@"FckZck: Keychain %s status=%d service=%@ group=%@ account=%@", fn, (int)st, svc, grp, FZMask([NSString stringWithFormat:@"%@", acc]));
+    id cls = d[(__bridge id)kSecClass];
+    id accs = d[(__bridge id)kSecAttrAccessible];
+    id sync = d[(__bridge id)kSecAttrSynchronizable];
+    FZ(@"FckZck: Keychain %s status=%d class=%@ service=%@ group=%@ account=%@ accessible=%@ sync=%@",
+       fn, (int)st, cls, svc, grp, FZMask([NSString stringWithFormat:@"%@", acc]), accs, sync);
 }
 static int gKcLogged = 0;
 static OSStatus (*orig_SecItemAdd)(CFDictionaryRef, CFTypeRef *);
 static OSStatus new_SecItemAdd(CFDictionaryRef a, CFTypeRef *r) {
     OSStatus s = orig_SecItemAdd(a, r);
-    if (s != errSecSuccess || gKcLogged++ < 40) FZKeychainLog("SecItemAdd", a, s);
+    if (s != errSecSuccess || gKcLogged++ < 200) FZKeychainLog("SecItemAdd", a, s);
     return s;
 }
 static OSStatus (*orig_SecItemUpdate)(CFDictionaryRef, CFDictionaryRef);
 static OSStatus new_SecItemUpdate(CFDictionaryRef q, CFDictionaryRef u) {
     OSStatus s = orig_SecItemUpdate(q, u);
-    if (s != errSecSuccess || gKcLogged++ < 40) FZKeychainLog("SecItemUpdate", q, s);
+    if (s != errSecSuccess || gKcLogged++ < 200) FZKeychainLog("SecItemUpdate", q, s);
     return s;
 }
 static OSStatus (*orig_SecItemCopyMatching)(CFDictionaryRef, CFTypeRef *);
@@ -1237,14 +1241,73 @@ static OSStatus new_SecItemCopyMatching(CFDictionaryRef q, CFTypeRef *r) {
     if (s != errSecSuccess && s != errSecItemNotFound) FZKeychainLog("SecItemCopyMatching", q, s);
     return s;
 }
+static OSStatus (*orig_SecItemDelete)(CFDictionaryRef);
+static OSStatus new_SecItemDelete(CFDictionaryRef q) {
+    OSStatus s = orig_SecItemDelete(q);
+    if (s != errSecSuccess && s != errSecItemNotFound) FZKeychainLog("SecItemDelete", q, s);
+    return s;
+}
 static void FZInstallKeychainHooks(void) {
     MSHookFunction((void *)SecItemAdd, (void *)new_SecItemAdd, (void **)&orig_SecItemAdd);
     MSHookFunction((void *)SecItemUpdate, (void *)new_SecItemUpdate, (void **)&orig_SecItemUpdate);
     MSHookFunction((void *)SecItemCopyMatching, (void *)new_SecItemCopyMatching, (void **)&orig_SecItemCopyMatching);
-    FZ(@"FckZck 1.26.5: keychain failure logging installed");
+    MSHookFunction((void *)SecItemDelete, (void *)new_SecItemDelete, (void **)&orig_SecItemDelete);
+    FZ(@"FckZck 1.33: keychain failure logging installed (+Delete, +class/accessible)");
 }
 // -------------------------------------------------------------------------
 
+
+// ---- 1.33: probe WCC/server-static-key symbols (diagnostic only) -------------
+// The failure "Failed to save server static key" comes from WAMSYS C code
+// (_WCCConnectionDefaultDataStoreSaveServerStaticPublicKeyCompletion).
+// We only locate and log matching symbols here; we do NOT hook unknown signatures.
+static void FZProbeWCCSymbols(void) {
+    const char *needles[] = {
+        "ServerStaticPublicKey",
+        "SaveServerStatic",
+        "serverStaticPublicKey",
+        "server_static_public_key",
+        "CompanionReg",
+        "NoiseHandshake",
+        NULL
+    };
+    const char *appDir = [[[NSBundle mainBundle] bundlePath] UTF8String];
+    uint32_t n = _dyld_image_count();
+    int found = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        const char *path = _dyld_get_image_name(i);
+        if (!path) continue;
+        // scan app images and WhatsApp/WAMSYS-related images
+        BOOL inApp = (appDir && strstr(path, appDir));
+        BOOL relevant = inApp || strstr(path, "WhatsApp") || strstr(path, "WAMSYS") || strstr(path, "SharedModules");
+        if (!relevant) continue;
+        MSImageRef img = MSGetImageByName(path);
+        if (!img) continue;
+        // direct symbol lookups for the known completion/error path
+        const char *direct[] = {
+            "__WCCConnectionDefaultDataStoreSaveServerStaticPublicKeyCompletion",
+            "_WCCConnectionDefaultDataStoreSaveServerStaticPublicKeyCompletion",
+            "__WCCConnectionDefaultDataStoreSaveServerStaticPublicKey",
+            "_WCCConnectionDefaultDataStoreSaveServerStaticPublicKey",
+            NULL
+        };
+        for (int k = 0; direct[k]; k++) {
+            void *sym = MSFindSymbol(img, direct[k]);
+            if (sym) { FZ(@"FckZck 1.33: found symbol %s at %p in %s", direct[k], sym, path); found++; }
+        }
+    }
+    // Also log images that look like the connection stack so we know where to inspect.
+    for (uint32_t i = 0; i < n; i++) {
+        const char *path = _dyld_get_image_name(i);
+        if (!path) continue;
+        if (strstr(path, "WAMSYS") || strstr(path, "Connection") || strstr(path, "shared_modules")) {
+            FZ(@"FckZck 1.33: image: %s", path);
+        }
+    }
+    FZ(@"FckZck 1.33: WCC symbol probe done (found=%d)", found);
+    (void)needles;
+}
+// -------------------------------------------------------------------------
 // ---- 1.26.3: expiry / deprecation hooks when SharedModules.framework does not exist ----
 // WhatsApp 2.25.x has no Frameworks/SharedModules.framework, so the symbol hooks (WAAppExpirationDate,
 // WAIsPlatformDeprecated, WABuildVersion...) were never installed and the app showed the
@@ -1341,6 +1404,7 @@ static void FZHookExpiryMethods(void) {
         FZInstallFullSyncHooks();
     });
     FZInstallKeychainHooks();
+    FZProbeWCCSymbols();
     {
         NSDictionary *bcfg = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/Preferences/com.ifilipis.fckzck.plist"];
         id sp = bcfg[@"spoofBundleVersion"];
