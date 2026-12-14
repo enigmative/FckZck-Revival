@@ -623,7 +623,7 @@ static void FZDumpStubTargets(void) {
         if (tgt >= base && tgt < base + 0x4000000) {
             uint8_t *buf = (uint8_t *)malloc(0x800);
             if (buf && FZReadTaskMemory(tgt, buf, 0x800)) {
-                [out appendFormat:@"CODE %s target=%p len=0x800\n%s\n", items[i].name, (void *)tgt, FZHexString(buf, 0x800)];
+                [out appendFormat:@"CODE %s target=%p len=0x800\n%@\n", items[i].name, (void *)tgt, FZHexString(buf, 0x800)];
             } else {
                 [out appendFormat:@"CODE %s target=%p read FAILED\n", items[i].name, (void *)tgt];
             }
