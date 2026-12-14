@@ -8,6 +8,10 @@
 #include <string.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <objc/runtime.h>
+#include <execinfo.h>
+#include <errno.h>
+#include <unistd.h>
+#include <mach/mach.h>
 
 // ---- Configurable version ----------------------------------------------
 // Read from /var/mobile/Library/Preferences/com.ifilipis.fckzck.plist
@@ -124,6 +128,155 @@ static void FZLog(NSString *line) {
     });
 }
 #define FZ(fmt, ...) FZLog([NSString stringWithFormat:fmt, ##__VA_ARGS__])
+// -------------------------------------------------------------------------
+
+// ---- 1.37: static-key failure diagnostics ---------------------------------
+// The WCC data-store save failure is logged from a network thread.  A plain
+// backtrace is not enough: the app code is stripped, so we also dump a small
+// window of the executable bytes around every app/SharedModules frame.  The
+// dump is written to <Documents>/fckzck-bt.txt and, if the sandbox allows it,
+// to /var/mobile/Media/Downloads/fckzck-bt.txt.
+static BOOL FZReadTaskMemory(uintptr_t addr, void *buf, size_t len) {
+    vm_size_t out = 0;
+    kern_return_t kr = vm_read_overwrite(mach_task_self(), (vm_address_t)addr,
+                                         (vm_size_t)len, (vm_address_t)buf, &out);
+    return (kr == KERN_SUCCESS && out == (vm_size_t)len);
+}
+
+static NSString *FZHexString(const uint8_t *bytes, size_t len) {
+    static const char hex[] = "0123456789abcdef";
+    NSMutableData *d = [NSMutableData dataWithLength:len * 2];
+    uint8_t *p = d.mutableBytes;
+    for (size_t i = 0; i < len; i++) {
+        p[i * 2]     = hex[bytes[i] >> 4];
+        p[i * 2 + 1] = hex[bytes[i] & 0xF];
+    }
+    return [[NSString alloc] initWithData:d encoding:NSASCIIStringEncoding];
+}
+
+static void FZAppendDirectory(NSMutableString *out, NSString *path, int maxEntries) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    BOOL isDir = NO;
+    if (![fm fileExistsAtPath:path isDirectory:&isDir]) {
+        [out appendFormat:@"MISSING %@\n", path];
+        return;
+    }
+    NSDictionary *a = [fm attributesOfItemAtPath:path error:nil];
+    [out appendFormat:@"DIR %@ type=%@ size=%@ perm=%@\n", path,
+        a[NSFileType], a[NSFileSize], a[NSFilePosixPermissions]];
+    if (!isDir) return;
+    NSArray *items = [fm contentsOfDirectoryAtPath:path error:nil];
+    items = [items sortedArrayUsingSelector:@selector(compare:)];
+    int n = 0;
+    for (NSString *name in items) {
+        if (n++ >= maxEntries) { [out appendString:@"  ...\n"]; break; }
+        NSString *p = [path stringByAppendingPathComponent:name];
+        NSDictionary *aa = [fm attributesOfItemAtPath:p error:nil];
+        [out appendFormat:@"  %@ %@ size=%@ perm=%@\n", aa[NSFileType], name,
+            aa[NSFileSize], aa[NSFilePosixPermissions]];
+    }
+}
+
+static void FZAppendWriteTest(NSMutableString *out, NSString *dir, NSString *name) {
+    NSString *p = [dir stringByAppendingPathComponent:name];
+    NSError *e = nil;
+    BOOL ok = [@"fckzck test" writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:&e];
+    [out appendFormat:@"WRITE %@ -> %d err=%@\n", p, ok, e ? e : @"(null)"];
+}
+
+static void FZDumpDirectories(NSMutableString *out) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *home = NSHomeDirectory();
+    [out appendFormat:@"UID=%d GID=%d HOME=%@\n", getuid(), getgid(), home];
+    NSArray *paths = @[
+        home,
+        [home stringByAppendingPathComponent:@"Documents"],
+        [home stringByAppendingPathComponent:@"Library"],
+        [home stringByAppendingPathComponent:@"Library/Application Support"],
+        [home stringByAppendingPathComponent:@"Library/Application Support/net.whatsapp.WhatsApp"],
+        [home stringByAppendingPathComponent:@"Library/Caches"],
+        [home stringByAppendingPathComponent:@"Library/Preferences"],
+        [home stringByAppendingPathComponent:@"tmp"],
+    ];
+    for (NSString *p in paths) FZAppendDirectory(out, p, 100);
+
+    NSArray *groups = @[@"group.net.whatsapp.WhatsApp.shared",
+                        @"group.net.whatsapp.WhatsApp.private",
+                        @"group.net.whatsapp.WhatsAppSMB.shared",
+                        @"group.net.whatsapp.family"];
+    for (NSString *g in groups) {
+        NSURL *u = [fm containerURLForSecurityApplicationGroupIdentifier:g];
+        if (!u) { [out appendFormat:@"GROUP %@ -> (null)\n", g]; continue; }
+        NSString *base = u.path;
+        [out appendFormat:@"GROUP %@ -> %@\n", g, base];
+        for (NSString *sub in @[@"", @"Library", @"Library/Application Support",
+                                @"Library/Caches", @"Library/Preferences",
+                                @"Logs", @"Message", @"Biz"]) {
+            NSString *p = sub.length ? [base stringByAppendingPathComponent:sub] : base;
+            FZAppendDirectory(out, p, 100);
+        }
+    }
+
+    NSString *media = @"/var/mobile/Media/Downloads";
+    FZAppendDirectory(out, media, 20);
+    FZAppendWriteTest(out, [home stringByAppendingPathComponent:@"Documents"], @"fckzck-write-docs.txt");
+    FZAppendWriteTest(out, [home stringByAppendingPathComponent:@"Library/Application Support"], @"fckzck-write-lib.txt");
+    FZAppendWriteTest(out, media, @"fckzck-write-media.txt");
+    NSURL *shared = [fm containerURLForSecurityApplicationGroupIdentifier:@"group.net.whatsapp.WhatsApp.shared"];
+    if (shared) FZAppendWriteTest(out, [shared.path stringByAppendingPathComponent:@"Library/Application Support"], @"fckzck-write-group.txt");
+}
+
+static void FZDumpStaticKeyFailure(NSString *logLine) {
+    static BOOL done = NO;
+    if (done) return;
+    done = YES;
+    void *bt[80];
+    int n = backtrace(bt, 80);
+    NSMutableString *out = [NSMutableString string];
+    [out appendFormat:@"FckZck 1.37 static-key failure dump\nDate: %@\nPID: %d\nFrames: %d\nLOG: %@\n\n",
+        [NSDate date], getpid(), n, logLine ? logLine : @"(nil)"];
+    int dumped = 0;
+    for (int i = 0; i < n; i++) {
+        Dl_info info; memset(&info, 0, sizeof(info));
+        if (!dladdr(bt[i], &info) || !info.dli_fname) {
+            [out appendFormat:@"BT[%02d] %p <unknown>\n", i, bt[i]];
+            continue;
+        }
+        uintptr_t base = (uintptr_t)info.dli_fbase;
+        uintptr_t pc = (uintptr_t)bt[i];
+        [out appendFormat:@"BT[%02d] %p %s +0x%llx sym=%s\n", i, bt[i], info.dli_fname,
+            (unsigned long long)(pc - base), info.dli_sname ? info.dli_sname : "?"];
+        BOOL interesting = (strstr(info.dli_fname, "WhatsApp.app") != NULL ||
+                            strstr(info.dli_fname, "SharedModules") != NULL);
+        if (interesting && dumped < 20) {
+            size_t before = 0x2000, after = 0x1000;
+            uintptr_t start = (pc > base + before) ? (pc - before) : base;
+            size_t len = before + after;
+            uint8_t *buf = malloc(len);
+            if (buf && FZReadTaskMemory(start, buf, len)) {
+                [out appendFormat:@"CODE[%02d] image_base=0x%llx start=0x%llx len=0x%zx\n",
+                    i, (unsigned long long)base, (unsigned long long)start, len];
+                [out appendString:FZHexString(buf, len)];
+                [out appendString:@"\n"];
+                dumped++;
+            } else {
+                [out appendFormat:@"CODE[%02d] read failed start=0x%llx len=0x%zx\n",
+                    i, (unsigned long long)start, len];
+            }
+            free(buf);
+        }
+    }
+    [out appendString:@"\n===== DIRECTORIES =====\n"];
+    FZDumpDirectories(out);
+    NSString *dir = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+    NSString *path = [dir stringByAppendingPathComponent:@"fckzck-bt.txt"];
+    NSError *e = nil;
+    BOOL ok = [out writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:&e];
+    BOOL okMedia = [out writeToFile:@"/var/mobile/Media/Downloads/fckzck-bt.txt"
+                          atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    FZ(@"FckZck 1.37: static-key dump written=%d media=%d path=%@ bytes=%lu err=%@",
+       ok, okMedia, path, (unsigned long)out.length, e ? e : @"(null)");
+}
 // -------------------------------------------------------------------------
 
 static NSString *FZMD5(NSString *text) {
@@ -1161,7 +1314,10 @@ static CFTypeRef new_CFBundleGetValue(CFBundleRef b, CFStringRef key) {
 %hook NSData
 - (BOOL)writeToFile:(NSString *)path options:(NSDataWritingOptions)mask error:(NSError **)errorPtr {
     BOOL r = %orig;
-    if (!r) FZ(@"FckZck: NSData writeToFile FAILED path=%@ error=%@", path, errorPtr ? *errorPtr : nil);
+    BOOL suspicious = ([path rangeOfString:@"static" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                       [path rangeOfString:@"server" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                       [path rangeOfString:@"wcc" options:NSCaseInsensitiveSearch].location != NSNotFound);
+    if (!r || suspicious) FZ(@"FckZck 1.37: NSData write path=%@ ok=%d opts=0x%lx error=%@", path, r, (unsigned long)mask, errorPtr ? *errorPtr : nil);
     return r;
 }
 - (BOOL)writeToFile:(NSString *)path atomically:(BOOL)useAuxiliaryFile {
@@ -1517,6 +1673,7 @@ static void FZHookExpiryMethods(void) {
 
 %ctor {
     FZLoadConfig();
+    FZ(@"FckZck 1.37: diagnostics build loaded (static-key backtrace + dir dump)");
     // 1.32: request full history from the primary. Protobuf classes may be
     // registered lazily, so retry a few times.
     FZInstallFullSyncHooks();
@@ -1538,7 +1695,7 @@ static void FZHookExpiryMethods(void) {
         FZ(@"FckZck: bundle version spoof=%d -> %@ (real short=%@ build=%@)", gSpoofBundle, gBundleVer, real[@"CFBundleShortVersionString"], real[@"CFBundleVersion"]);
         MSHookFunction((void *)CFBundleGetValueForInfoDictionaryKey, (void *)new_CFBundleGetValue, (void **)&orig_CFBundleGetValue);
     }
-    FZ(@"FckZck 1.26 compatibility build loaded in %@", [[NSBundle mainBundle] bundleIdentifier]);
+    FZ(@"FckZck 1.37 compatibility build loaded in %@", [[NSBundle mainBundle] bundleIdentifier]);
     if (!FZInstallUserAgentHooks()) {
         FZ(@"FckZck: WAPBClientPayload_UserAgent not found yet, retrying in 3s");
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -1587,10 +1744,44 @@ static void FZHookExpiryMethods(void) {
     hookSymbol(image, "_WAShouldShowPlatformDeprecationNags", (void *)&_new_WAShouldShowPlatformDeprecationNags, (void **)&_orig_WAShouldShowPlatformDeprecationNags);
 }
 
+// 1.37: extra file-failure logging for the static-key data store.  The NSData
+// writes are already logged by the 1.26.6 hook above; here we add the higher
+// level NSFileManager operations that can fail before any NSData write.
+%hook NSFileManager
+
+- (BOOL)createFileAtPath:(NSString *)path contents:(NSData *)data attributes:(NSDictionary *)attr {
+	BOOL r = %orig;
+	if (!r) FZ(@"FckZck 1.37: NSFileManager createFile FAILED path=%@ errno=%d", path, errno);
+	return r;
+}
+
+- (BOOL)createDirectoryAtPath:(NSString *)path withIntermediateDirectories:(BOOL)create attributes:(NSDictionary *)attributes error:(NSError **)err {
+	BOOL r = %orig;
+	if (!r) FZ(@"FckZck 1.37: NSFileManager createDir FAILED path=%@ err=%@", path, (err && *err) ? *err : @"(null)");
+	return r;
+}
+
+- (BOOL)moveItemAtPath:(NSString *)src toPath:(NSString *)dst error:(NSError **)err {
+	BOOL r = %orig;
+	if (!r) FZ(@"FckZck 1.37: NSFileManager move FAILED %@ -> %@ err=%@", src, dst, (err && *err) ? *err : @"(null)");
+	return r;
+}
+
+- (BOOL)removeItemAtPath:(NSString *)path error:(NSError **)err {
+	BOOL r = %orig;
+	if (!r) FZ(@"FckZck 1.37: NSFileManager remove FAILED path=%@ err=%@", path, (err && *err) ? *err : @"(null)");
+	return r;
+}
+
+%end
+
 %hook WALogWriter
 
 -(NSString*)formatLogText:(NSString*)ar1 withLevel:(int)ar2 {
 	NSString *result = %orig;
+	if (result && [result rangeOfString:@"Failed to save server static key"].location != NSNotFound) {
+		FZDumpStaticKeyFailure(result);
+	}
 	if (gLogAll) {
 		if (result && [result rangeOfString:@"string-in-wrong-bundle"].location == NSNotFound && [result rangeOfString:@"abprop/saved"].location == NSNotFound) FZ(@"WALog: %@", result);
 		return result;
