@@ -146,7 +146,7 @@ static BOOL FZReadTaskMemory(uintptr_t addr, void *buf, size_t len) {
 static NSString *FZHexString(const uint8_t *bytes, size_t len) {
     static const char hex[] = "0123456789abcdef";
     NSMutableData *d = [NSMutableData dataWithLength:len * 2];
-    uint8_t *p = d.mutableBytes;
+    uint8_t *p = (uint8_t *)d.mutableBytes;
     for (size_t i = 0; i < len; i++) {
         p[i * 2]     = hex[bytes[i] >> 4];
         p[i * 2 + 1] = hex[bytes[i] & 0xF];
@@ -252,7 +252,7 @@ static void FZDumpStaticKeyFailure(NSString *logLine) {
             size_t before = 0x2000, after = 0x1000;
             uintptr_t start = (pc > base + before) ? (pc - before) : base;
             size_t len = before + after;
-            uint8_t *buf = malloc(len);
+            uint8_t *buf = (uint8_t *)malloc(len);
             if (buf && FZReadTaskMemory(start, buf, len)) {
                 [out appendFormat:@"CODE[%02d] image_base=0x%llx start=0x%llx len=0x%zx\n",
                     i, (unsigned long long)base, (unsigned long long)start, len];
