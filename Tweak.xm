@@ -396,7 +396,7 @@ void FZSKLogFromSaved(uint64_t *r) {
     BOOL first = (hits == 0);
     hits++;
     NSMutableString *s = [NSMutableString stringWithFormat:
-        @"FckZck 1.42: SKCOMPLETE x0=%p x1=%p x2=%p x3=%p x4=%p x5=%p x6=%p x7=%p x8=%p x9=%p x20=%p x21=%p",
+        @"FckZck 1.43: SKCOMPLETE x0=%p x1=%p x2=%p x3=%p x4=%p x5=%p x6=%p x7=%p x8=%p x9=%p x20=%p x21=%p",
         (void *)r[0], (void *)r[1], (void *)r[2], (void *)r[3],
         (void *)r[4], (void *)r[5], (void *)r[6], (void *)r[7],
         (void *)r[8], (void *)r[9],
@@ -466,7 +466,7 @@ void FZSKMidLog(uint64_t *r) {
     BOOL first = (hits == 0);
     hits++;
     NSMutableString *s = [NSMutableString stringWithFormat:
-        @"FckZck 1.42: SKMID x0=%p x1=%p x2=%p x8=%p x9=%p x19old=%p x20=%p x21=%p x22=%p",
+        @"FckZck 1.43: SKMID x0=%p x1=%p x2=%p x8=%p x9=%p x19old=%p x20=%p x21=%p x22=%p",
         (void *)r[0], (void *)r[1], (void *)r[2], (void *)r[8], (void *)r[9], (void *)r[10],
         (void *)r[11], (void *)r[12], (void *)r[13]];
     FZAppendPtrDump(s, "errx0", r[0]);
@@ -490,19 +490,19 @@ static BOOL FZInstallStaticKeyCompletionHook(void) {
     static BOOL done = NO;
     if (done) return YES;
     uintptr_t base = FZSharedModulesBase();
-    if (!base) { FZ(@"FckZck 1.42: SK completion hook: SharedModules not found"); return NO; }
+    if (!base) { FZ(@"FckZck 1.43: SK completion hook: SharedModules not found"); return NO; }
     uintptr_t target = base + 0x167bb1c; // _WCCConnectionDefaultDataStoreSaveServerStaticPublicKeyCompletion
     const uint8_t expect[8] = {0xF6, 0x57, 0xBD, 0xA9, 0xF4, 0x4F, 0x01, 0xA9};
     uint8_t got[8] = {0};
     if (!FZReadTaskMemory(target, got, sizeof(got)) || memcmp(got, expect, sizeof(got)) != 0) {
-        FZ(@"FckZck 1.42: SK completion prologue mismatch at %p (base=%p got %02x %02x %02x %02x %02x %02x %02x %02x)",
+        FZ(@"FckZck 1.43: SK completion prologue mismatch at %p (base=%p got %02x %02x %02x %02x %02x %02x %02x %02x)",
            (void *)target, (void *)base,
            got[0], got[1], got[2], got[3], got[4], got[5], got[6], got[7]);
         return NO;
     }
     MSHookFunction((void *)target, (void *)FZSKHookStub, (void **)&gFZSKOrig);
     done = YES;
-    FZ(@"FckZck 1.42: hooked SK completion at %p (base=%p)", (void *)target, (void *)base);
+    FZ(@"FckZck 1.43: hooked SK completion at %p (base=%p)", (void *)target, (void *)base);
     // 1.40: mid-function patch at completion+0x28 (`mov x19, x0`), capturing
     // the converted error object in x0 before it is stored into x19.
     {
@@ -512,9 +512,9 @@ static BOOL FZInstallStaticKeyCompletionHook(void) {
         uintptr_t stub = (uintptr_t)&FZSKMidStub;
         int64_t diff = (int64_t)stub - (int64_t)mid;
         if (!FZReadTaskMemory(mid, &ins, sizeof(ins)) || ins != expectMov) {
-            FZ(@"FckZck 1.42: SKMID skipped, insn mismatch at %p got %08x", (void *)mid, ins);
+            FZ(@"FckZck 1.43: SKMID skipped, insn mismatch at %p got %08x", (void *)mid, ins);
         } else if (diff < -(1LL << 27) || diff >= (1LL << 27) || (diff & 3)) {
-            FZ(@"FckZck 1.42: SKMID skipped, stub out of branch range diff=%lld", (long long)diff);
+            FZ(@"FckZck 1.43: SKMID skipped, stub out of branch range diff=%lld", (long long)diff);
         } else {
             gFZSKMidBack = (void *)(mid + 4);
             uintptr_t page = mid & ~(uintptr_t)0xFFF;
@@ -526,9 +526,9 @@ static BOOL FZInstallStaticKeyCompletionHook(void) {
                 vm_protect(mach_task_self(), (vm_address_t)page, 0x1000, FALSE,
                            VM_PROT_READ | VM_PROT_EXECUTE);
                 sys_icache_invalidate((void *)mid, 4);
-                FZ(@"FckZck 1.42: SKMID hooked mid at %p -> stub %p (back %p)", (void *)mid, (void *)stub, (void *)(mid + 4));
+                FZ(@"FckZck 1.43: SKMID hooked mid at %p -> stub %p (back %p)", (void *)mid, (void *)stub, (void *)(mid + 4));
             } else {
-                FZ(@"FckZck 1.42: SKMID vm_protect failed kr=%d at %p", (int)kr, (void *)mid);
+                FZ(@"FckZck 1.43: SKMID vm_protect failed kr=%d at %p", (int)kr, (void *)mid);
             }
         }
     }
@@ -538,7 +538,7 @@ static BOOL FZInstallStaticKeyCompletionHook(void) {
 // Decode the strings referenced by the completion body (offsets from the
 // SharedModules base observed in the 1.37 runtime dump).
 static void FZDumpSharedModulesStrings(uintptr_t base) {
-    if (!base) { FZ(@"FckZck 1.42: string dump skipped (no image)"); return; }
+    if (!base) { FZ(@"FckZck 1.43: string dump skipped (no image)"); return; }
     struct { uintptr_t off; const char *name; } items[] = {
         {0x1d60d5b, "s1"},
         {0x1edc377, "s2"},
@@ -549,12 +549,12 @@ static void FZDumpSharedModulesStrings(uintptr_t base) {
         char buf[256];
         memset(buf, 0, sizeof(buf));
         if (!FZReadTaskMemory(base + items[i].off, buf, sizeof(buf) - 1)) {
-            FZ(@"FckZck 1.42: string %s @+0x%lx read FAILED", items[i].name, (unsigned long)items[i].off);
+            FZ(@"FckZck 1.43: string %s @+0x%lx read FAILED", items[i].name, (unsigned long)items[i].off);
             continue;
         }
         buf[sizeof(buf) - 1] = 0;
         size_t n = strlen(buf);
-        FZ(@"FckZck 1.42: string %s @+0x%lx len=%zu: %s", items[i].name,
+        FZ(@"FckZck 1.43: string %s @+0x%lx len=%zu: %s", items[i].name,
            (unsigned long)items[i].off, n, buf);
     }
 }
@@ -566,33 +566,49 @@ static void FZStripBackupExclusion(NSString *path);
 // Resolve each stub's real target, log which image it lives in, and dump
 // the target's first 0x800 bytes for offline disassembly.  E is the call
 // that produces the error box (word3 == 3 in every captured run).
+static uintptr_t gFZLastGot = 0;
+
+// Generic stub resolver: handles adrp+ldr, adrp+add and ldr-literal forms
+// with any destination register.  Also records the GOT address it used.
 static uintptr_t FZResolveStub(uintptr_t stubAddr) {
+    gFZLastGot = 0;
     uint32_t ins[4] = {0};
     if (!FZReadTaskMemory(stubAddr, ins, sizeof(ins))) return 0;
-    if ((ins[0] & 0x9F000000u) != 0x90000000u) return 0; // adrp
-    if ((ins[0] & 0x1F) != 16) return 0;                  // x16
-    int64_t imm = (int64_t)((ins[0] >> 29) & 3);
-    imm = (imm << 19) | (int64_t)((ins[0] >> 5) & 0x7FFFF);
-    if (imm & (1LL << 20)) imm -= (1LL << 21);
-    uintptr_t page = (stubAddr & ~(uintptr_t)0xFFF) + (uintptr_t)(imm << 12);
-    // ldr x16, [x16, #imm12*8]
-    if ((ins[1] & 0xFFC00000u) == 0xF9400000u && ((ins[1] >> 5) & 0x1F) == 16 && (ins[1] & 0x1F) == 16) {
-        uintptr_t got = page + (uintptr_t)((ins[1] >> 10) & 0xFFF) * 8;
-        uint64_t target = 0;
-        if (!FZReadTaskMemory(got, &target, sizeof(target))) return 0;
-        return (uintptr_t)target;
+    // adrp Rt, page ; ldr Rt, [Rt, #imm12*8] ; br Rt
+    if ((ins[0] & 0x9F000000u) == 0x90000000u) {
+        int rt = ins[0] & 0x1F;
+        int64_t imm = (int64_t)((ins[0] >> 29) & 3);
+        imm = (imm << 19) | (int64_t)((ins[0] >> 5) & 0x7FFFF);
+        if (imm & (1LL << 20)) imm -= (1LL << 21);
+        uintptr_t page = (stubAddr & ~(uintptr_t)0xFFF) + (uintptr_t)(imm << 12);
+        if ((ins[1] & 0xFFC00000u) == 0xF9400000u && ((ins[1] >> 5) & 0x1F) == rt && (ins[1] & 0x1F) == rt) {
+            uintptr_t got = page + (uintptr_t)((ins[1] >> 10) & 0xFFF) * 8;
+            gFZLastGot = got;
+            uint64_t target = 0;
+            if (!FZReadTaskMemory(got, &target, sizeof(target))) return 0;
+            return (uintptr_t)target;
+        }
+        if ((ins[1] & 0xFF800000u) == 0x91000000u && ((ins[1] >> 5) & 0x1F) == rt && (ins[1] & 0x1F) == rt) {
+            return page + (uintptr_t)((ins[1] >> 10) & 0xFFF);
+        }
     }
-    // add x16, x16, #imm12
-    if ((ins[1] & 0xFF800000u) == 0x91000000u && ((ins[1] >> 5) & 0x1F) == 16 && (ins[1] & 0x1F) == 16) {
-        return page + (uintptr_t)((ins[1] >> 10) & 0xFFF);
+    // ldr Rt, [pc, #imm19*4] ; br Rt   (literal pool holds the target)
+    if ((ins[0] & 0xFF000000u) == 0x58000000u) {
+        int64_t imm19 = (int64_t)((ins[0] >> 5) & 0x7FFFF);
+        if (imm19 & (1LL << 18)) imm19 -= (1LL << 19);
+        uintptr_t pool = stubAddr + (uintptr_t)(imm19 * 4);
+        gFZLastGot = pool;
+        uint64_t target = 0;
+        if (!FZReadTaskMemory(pool, &target, sizeof(target))) return 0;
+        return (uintptr_t)target;
     }
     return 0;
 }
 
 static void FZDumpStubTargets(void) {
     uintptr_t base = FZSharedModulesBase();
-    if (!base) { FZ(@"FckZck 1.42: stub dump skipped (no base)"); return; }
-    NSMutableString *out = [NSMutableString stringWithFormat:@"FckZck 1.42 stub targets base=%p\n", (void *)base];
+    if (!base) { FZ(@"FckZck 1.43: stub dump skipped (no base)"); return; }
+    NSMutableString *out = [NSMutableString stringWithFormat:@"FckZck 1.43 stub targets base=%p\n", (void *)base];
     struct { uintptr_t off; const char *name; BOOL direct; } items[] = {
         {0x17bd504, "A", NO},
         {0x1677268, "B", YES},
@@ -617,9 +633,15 @@ static void FZDumpStubTargets(void) {
                 if (info.dli_sname) sym = info.dli_sname;
             }
         }
-        [out appendFormat:@"STUB %s stub=%p (+0x%lx) target=%p img=%s sym=%s\n",
-            items[i].name, (void *)stub, (unsigned long)items[i].off, (void *)tgt, img, sym];
-        FZ(@"FckZck 1.42: STUB %s target=%p img=%s sym=%s", items[i].name, (void *)tgt, img, sym);
+        [out appendFormat:@"STUB %s stub=%p (+0x%lx) target=%p got=%p img=%s sym=%s\n",
+            items[i].name, (void *)stub, (unsigned long)items[i].off, (void *)tgt, (void *)gFZLastGot, img, sym];
+        {
+            uint8_t rawb[64];
+            if (FZReadTaskMemory(stub, rawb, sizeof(rawb))) {
+                [out appendFormat:@"STUBBYTES %s %p %@\n", items[i].name, (void *)stub, FZHexString(rawb, sizeof(rawb))];
+            }
+        }
+        FZ(@"FckZck 1.43: STUB %s target=%p img=%s sym=%s", items[i].name, (void *)tgt, img, sym);
         if (tgt >= base && tgt < base + 0x4000000) {
             uint8_t *buf = (uint8_t *)malloc(0x800);
             if (buf && FZReadTaskMemory(tgt, buf, 0x800)) {
@@ -636,7 +658,7 @@ static void FZDumpStubTargets(void) {
         NSError *e = nil;
         BOOL ok = [out writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:&e];
         if (ok) FZStripBackupExclusion(p);
-        FZ(@"FckZck 1.42: stub dump ok=%d path=%@ bytes=%lu err=%@", ok, p, (unsigned long)out.length, e ? e : @"(null)");
+        FZ(@"FckZck 1.43: stub dump ok=%d path=%@ bytes=%lu err=%@", ok, p, (unsigned long)out.length, e ? e : @"(null)");
     }
 }
 
@@ -759,13 +781,13 @@ static void FZEnsureDataStoreDirectories(void) {
                         @"group.net.whatsapp.WhatsApp.private"];
     for (NSString *g in groups) {
         NSURL *u = [fm containerURLForSecurityApplicationGroupIdentifier:g];
-        if (!u) { FZ(@"FckZck 1.42: ensure %@ -> no container", g); continue; }
+        if (!u) { FZ(@"FckZck 1.43: ensure %@ -> no container", g); continue; }
         NSString *p = [u.path stringByAppendingPathComponent:@"Library/Application Support"];
         NSError *e = nil;
         BOOL ok = [fm createDirectoryAtPath:p withIntermediateDirectories:YES attributes:nil error:&e];
         BOOL isDir = NO;
         BOOL ex = [fm fileExistsAtPath:p isDirectory:&isDir];
-        FZ(@"FckZck 1.42: ensure %@ -> %@ ok=%d exists=%d dir=%d err=%@",
+        FZ(@"FckZck 1.43: ensure %@ -> %@ ok=%d exists=%d dir=%d err=%@",
            g, p, ok, ex, isDir, e ? e : @"(null)");
     }
 }
@@ -782,18 +804,18 @@ static void FZFixConsumerVersionFiles(void) {
     NSFileManager *fm = [NSFileManager defaultManager];
     for (NSString *grp in @[@"group.net.whatsapp.WhatsApp.shared", @"group.net.whatsapp.WhatsApp.private"]) {
         NSURL *gu = [fm containerURLForSecurityApplicationGroupIdentifier:grp];
-        if (!gu) { FZ(@"FckZck 1.42: consumer_version %@ no container", grp); continue; }
+        if (!gu) { FZ(@"FckZck 1.43: consumer_version %@ no container", grp); continue; }
         NSString *p = [gu.path stringByAppendingPathComponent:@"consumer_version"];
         NSString *cur = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil];
         NSString *trimmed = cur ? [cur stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : nil;
         if ([trimmed isEqualToString:gVersion]) {
-            FZ(@"FckZck 1.42: consumer_version %@ already %@", grp, gVersion);
+            FZ(@"FckZck 1.43: consumer_version %@ already %@", grp, gVersion);
             continue;
         }
         NSError *e = nil;
         BOOL ok = [gVersion writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:&e];
         NSString *after = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil];
-        FZ(@"FckZck 1.42: consumer_version %@ %@ -> %@ ok=%d after=%@ err=%@",
+        FZ(@"FckZck 1.43: consumer_version %@ %@ -> %@ ok=%d after=%@ err=%@",
            grp, trimmed ? trimmed : @"(nil)", gVersion, ok, after ? after : @"(nil)", e ? e : @"(null)");
     }
 }
@@ -816,7 +838,7 @@ static int new_fzsqlite3_open_v2(const char *filename, FZSqlite3 **ppDb, int fla
     if (rc != 0 && n < 20) {
         n++;
         const char *em = (ppDb && *ppDb && fzsqlite3_errmsg) ? fzsqlite3_errmsg(*ppDb) : "(null)";
-        FZ(@"FckZck 1.42: sqlite3_open_v2 FAILED rc=%d path=%s errmsg=%s", rc, filename ? filename : "(null)", em ? em : "(null)");
+        FZ(@"FckZck 1.43: sqlite3_open_v2 FAILED rc=%d path=%s errmsg=%s", rc, filename ? filename : "(null)", em ? em : "(null)");
     }
     return rc;
 }
@@ -827,7 +849,7 @@ static int new_fzsqlite3_prepare_v2(FZSqlite3 *db, const char *zSql, int nByte, 
     if (rc != 0 && n < 30) {
         n++;
         const char *em = (db && fzsqlite3_errmsg) ? fzsqlite3_errmsg(db) : "(null)";
-        FZ(@"FckZck 1.42: sqlite3_prepare FAILED rc=%d sql=%.200s errmsg=%s db=%p", rc, zSql ? zSql : "(null)", em ? em : "(null)", db);
+        FZ(@"FckZck 1.43: sqlite3_prepare FAILED rc=%d sql=%.200s errmsg=%s db=%p", rc, zSql ? zSql : "(null)", em ? em : "(null)", db);
     }
     return rc;
 }
@@ -839,7 +861,7 @@ static int new_fzsqlite3_step(FZSqlite3Stmt *stmt) {
         n++;
         FZSqlite3 *db = fzsqlite3_db_handle ? fzsqlite3_db_handle(stmt) : NULL;
         const char *em = (db && fzsqlite3_errmsg) ? fzsqlite3_errmsg(db) : "(null)";
-        FZ(@"FckZck 1.42: sqlite3_step FAILED rc=%d errmsg=%s stmt=%p db=%p", rc, em ? em : "(null)", stmt, db);
+        FZ(@"FckZck 1.43: sqlite3_step FAILED rc=%d errmsg=%s stmt=%p db=%p", rc, em ? em : "(null)", stmt, db);
     }
     return rc;
 }
@@ -851,7 +873,7 @@ static BOOL FZInstallSqliteHooks(void) {
     void *pPrepare = dlsym(RTLD_DEFAULT, "sqlite3_prepare_v2");
     void *pStep = dlsym(RTLD_DEFAULT, "sqlite3_step");
     if (!pOpen || !pPrepare || !pStep) {
-        FZ(@"FckZck 1.42: sqlite symbols missing open=%p prepare=%p step=%p", pOpen, pPrepare, pStep);
+        FZ(@"FckZck 1.43: sqlite symbols missing open=%p prepare=%p step=%p", pOpen, pPrepare, pStep);
         return NO;
     }
     fzsqlite3_errmsg = (const char * (*)(FZSqlite3 *))dlsym(RTLD_DEFAULT, "sqlite3_errmsg");
@@ -860,7 +882,7 @@ static BOOL FZInstallSqliteHooks(void) {
     MSHookFunction(pPrepare, (void *)new_fzsqlite3_prepare_v2, (void **)&orig_fzsqlite3_prepare_v2);
     MSHookFunction(pStep, (void *)new_fzsqlite3_step, (void **)&orig_fzsqlite3_step);
     done = YES;
-    FZ(@"FckZck 1.42: sqlite hooks installed");
+    FZ(@"FckZck 1.43: sqlite hooks installed");
     return YES;
 }
 
@@ -870,7 +892,7 @@ static BOOL (*orig_kvSynchronize)(id, SEL, NSError **);
 static BOOL new_kvSynchronize(id self, SEL _cmd, NSError **err) {
     BOOL r = orig_kvSynchronize(self, _cmd, err);
     if (!r || (err && *err)) {
-        FZ(@"FckZck 1.42: KVStoreCache synchronize ok=%d err=%@", r, (err && *err) ? *err : @"(null)");
+        FZ(@"FckZck 1.43: KVStoreCache synchronize ok=%d err=%@", r, (err && *err) ? *err : @"(null)");
     }
     return r;
 }
@@ -883,7 +905,7 @@ static void new_kvSetData(id self, SEL _cmd, id data, id key) {
                   [k rangeOfString:@"server" options:NSCaseInsensitiveSearch].location != NSNotFound ||
                   [k rangeOfString:@"connection" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
             NSUInteger len = [data isKindOfClass:[NSData class]] ? [(NSData *)data length] : 0;
-            FZ(@"FckZck 1.42: KVStoreCache setData key=%@ len=%lu class=%@", k, (unsigned long)len, [data class]);
+            FZ(@"FckZck 1.43: KVStoreCache setData key=%@ len=%lu class=%@", k, (unsigned long)len, [data class]);
         }
     } @catch (NSException *e) {}
     orig_kvSetData(self, _cmd, data, key);
@@ -905,16 +927,16 @@ static BOOL FZInstallKVStoreCacheHooks(void) {
             free(classes);
         }
     }
-    if (!target) { FZ(@"FckZck 1.42: PersistentKeyValueStoreCache not found yet"); return NO; }
+    if (!target) { FZ(@"FckZck 1.43: PersistentKeyValueStoreCache not found yet"); return NO; }
     SEL s1 = sel_registerName("synchronizeWithError:");
     if (class_getInstanceMethod(target, s1)) {
         MSHookMessageEx(target, s1, (IMP)new_kvSynchronize, (IMP *)&orig_kvSynchronize);
-        FZ(@"FckZck 1.42: hooked %s synchronizeWithError:", class_getName(target));
+        FZ(@"FckZck 1.43: hooked %s synchronizeWithError:", class_getName(target));
     }
     SEL s2 = sel_registerName("setData:forKey:");
     if (class_getInstanceMethod(target, s2)) {
         MSHookMessageEx(target, s2, (IMP)new_kvSetData, (IMP *)&orig_kvSetData);
-        FZ(@"FckZck 1.42: hooked %s setData:forKey:", class_getName(target));
+        FZ(@"FckZck 1.43: hooked %s setData:forKey:", class_getName(target));
     }
     done = YES;
     return YES;
@@ -927,7 +949,7 @@ static void FZDumpStaticKeyFailure(NSString *logLine) {
     void *bt[80];
     int n = backtrace(bt, 80);
     NSMutableString *out = [NSMutableString string];
-    [out appendFormat:@"FckZck 1.42 static-key failure dump\nDate: %@\nPID: %d\nFrames: %d\nLOG: %@\n\n",
+    [out appendFormat:@"FckZck 1.43 static-key failure dump\nDate: %@\nPID: %d\nFrames: %d\nLOG: %@\n\n",
         [NSDate date], getpid(), n, logLine ? logLine : @"(nil)"];
     if (gSKCompletionSummary) [out appendFormat:@"CAPTURED %@\n\n", gSKCompletionSummary];
     if (gSKMidSummary) [out appendFormat:@"CAPTURED-MID %@\n\n", gSKMidSummary];
@@ -972,7 +994,7 @@ static void FZDumpStaticKeyFailure(NSString *logLine) {
     BOOL ok = [out writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:&e];
     BOOL okMedia = [out writeToFile:@"/var/mobile/Media/Downloads/fckzck-bt.txt"
                           atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    FZ(@"FckZck 1.42: static-key dump written=%d media=%d path=%@ bytes=%lu err=%@",
+    FZ(@"FckZck 1.43: static-key dump written=%d media=%d path=%@ bytes=%lu err=%@",
        ok, okMedia, path, (unsigned long)out.length, e ? e : @"(null)");
 }
 // -------------------------------------------------------------------------
@@ -2019,7 +2041,7 @@ static CFTypeRef new_CFBundleGetValue(CFBundleRef b, CFStringRef key) {
     BOOL suspicious = ([path rangeOfString:@"static" options:NSCaseInsensitiveSearch].location != NSNotFound ||
                        [path rangeOfString:@"server" options:NSCaseInsensitiveSearch].location != NSNotFound ||
                        [path rangeOfString:@"wcc" options:NSCaseInsensitiveSearch].location != NSNotFound);
-    if (!r || suspicious) FZ(@"FckZck 1.42: NSData write path=%@ ok=%d opts=0x%lx error=%@", path, r, (unsigned long)mask, errorPtr ? *errorPtr : nil);
+    if (!r || suspicious) FZ(@"FckZck 1.43: NSData write path=%@ ok=%d opts=0x%lx error=%@", path, r, (unsigned long)mask, errorPtr ? *errorPtr : nil);
     return r;
 }
 - (BOOL)writeToFile:(NSString *)path atomically:(BOOL)useAuxiliaryFile {
@@ -2375,7 +2397,7 @@ static void FZHookExpiryMethods(void) {
 
 %ctor {
     FZLoadConfig();
-    FZ(@"FckZck 1.42: diagnostics build loaded (SK completion error capture + strings + store copy)");
+    FZ(@"FckZck 1.43: diagnostics build loaded (SK completion error capture + strings + store copy)");
     // 1.32: request full history from the primary. Protobuf classes may be
     // registered lazily, so retry a few times.
     FZInstallFullSyncHooks();
@@ -2397,7 +2419,7 @@ static void FZHookExpiryMethods(void) {
         FZ(@"FckZck: bundle version spoof=%d -> %@ (real short=%@ build=%@)", gSpoofBundle, gBundleVer, real[@"CFBundleShortVersionString"], real[@"CFBundleVersion"]);
         MSHookFunction((void *)CFBundleGetValueForInfoDictionaryKey, (void *)new_CFBundleGetValue, (void **)&orig_CFBundleGetValue);
     }
-    FZ(@"FckZck 1.42 compatibility build loaded in %@", [[NSBundle mainBundle] bundleIdentifier]);
+    FZ(@"FckZck 1.43 compatibility build loaded in %@", [[NSBundle mainBundle] bundleIdentifier]);
     FZEnsureDataStoreDirectories();
     FZFixConsumerVersionFiles();
     if (!FZInstallUserAgentHooks()) {
@@ -2442,18 +2464,18 @@ static void FZHookExpiryMethods(void) {
     FZDumpSharedModulesStrings(FZSharedModulesBase());
     if (!FZInstallStaticKeyCompletionHook()) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (!FZInstallStaticKeyCompletionHook()) FZ(@"FckZck 1.42: SK completion hook still not installed");
+            if (!FZInstallStaticKeyCompletionHook()) FZ(@"FckZck 1.43: SK completion hook still not installed");
         });
     }
     FZDumpStubTargets();
     if (!FZInstallKVStoreCacheHooks()) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (!FZInstallKVStoreCacheHooks()) FZ(@"FckZck 1.42: KVStoreCache hooks still not installed");
+            if (!FZInstallKVStoreCacheHooks()) FZ(@"FckZck 1.43: KVStoreCache hooks still not installed");
         });
     }
     if (!FZInstallSqliteHooks()) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (!FZInstallSqliteHooks()) FZ(@"FckZck 1.42: sqlite hooks still not installed");
+            if (!FZInstallSqliteHooks()) FZ(@"FckZck 1.43: sqlite hooks still not installed");
         });
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -2463,7 +2485,7 @@ static void FZHookExpiryMethods(void) {
         NSString *p = [docs stringByAppendingPathComponent:@"fckzck-datastore.txt"];
         NSError *e = nil;
         BOOL ok = [snap writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:&e];
-        FZ(@"FckZck 1.42: datastore snapshot ok=%d path=%@ bytes=%lu err=%@",
+        FZ(@"FckZck 1.43: datastore snapshot ok=%d path=%@ bytes=%lu err=%@",
            ok, p, (unsigned long)snap.length, e ? e : @"(null)");
     });
     // 1.39: did the copied store files survive?  (1.38's pull-* copies did not
@@ -2503,7 +2525,7 @@ static void FZHookExpiryMethods(void) {
 		static int fails = 0;
 		if (fails < 10) {
 			fails++;
-			FZ(@"FckZck 1.42: CoreData save ok=%d ctx=%@ err=%@", r, self, (error && *error) ? *error : @"(null)");
+			FZ(@"FckZck 1.43: CoreData save ok=%d ctx=%@ err=%@", r, self, (error && *error) ? *error : @"(null)");
 			void *bt[20];
 			int n = backtrace(bt, 20);
 			NSMutableString *s = [NSMutableString string];
@@ -2513,7 +2535,7 @@ static void FZHookExpiryMethods(void) {
 				if (dladdr(bt[i], &info) && info.dli_sname) nm = info.dli_sname;
 				[s appendFormat:@" [%d]%s", i, nm];
 			}
-			FZ(@"FckZck 1.42: CoreData save bt:%@", s);
+			FZ(@"FckZck 1.43: CoreData save bt:%@", s);
 		}
 	}
 	return r;
@@ -2525,25 +2547,25 @@ static void FZHookExpiryMethods(void) {
 
 - (BOOL)createFileAtPath:(NSString *)path contents:(NSData *)data attributes:(NSDictionary *)attr {
 	BOOL r = %orig;
-	if (!r) FZ(@"FckZck 1.42: NSFileManager createFile FAILED path=%@ errno=%d", path, errno);
+	if (!r) FZ(@"FckZck 1.43: NSFileManager createFile FAILED path=%@ errno=%d", path, errno);
 	return r;
 }
 
 - (BOOL)createDirectoryAtPath:(NSString *)path withIntermediateDirectories:(BOOL)create attributes:(NSDictionary *)attributes error:(NSError **)err {
 	BOOL r = %orig;
-	if (!r) FZ(@"FckZck 1.42: NSFileManager createDir FAILED path=%@ err=%@", path, (err && *err) ? *err : @"(null)");
+	if (!r) FZ(@"FckZck 1.43: NSFileManager createDir FAILED path=%@ err=%@", path, (err && *err) ? *err : @"(null)");
 	return r;
 }
 
 - (BOOL)moveItemAtPath:(NSString *)src toPath:(NSString *)dst error:(NSError **)err {
 	BOOL r = %orig;
-	if (!r) FZ(@"FckZck 1.42: NSFileManager move FAILED %@ -> %@ err=%@", src, dst, (err && *err) ? *err : @"(null)");
+	if (!r) FZ(@"FckZck 1.43: NSFileManager move FAILED %@ -> %@ err=%@", src, dst, (err && *err) ? *err : @"(null)");
 	return r;
 }
 
 - (BOOL)removeItemAtPath:(NSString *)path error:(NSError **)err {
 	BOOL r = %orig;
-	if (!r) FZ(@"FckZck 1.42: NSFileManager remove FAILED path=%@ err=%@", path, (err && *err) ? *err : @"(null)");
+	if (!r) FZ(@"FckZck 1.43: NSFileManager remove FAILED path=%@ err=%@", path, (err && *err) ? *err : @"(null)");
 	return r;
 }
 
