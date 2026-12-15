@@ -520,7 +520,7 @@ static BOOL FZInstallSKSaveHook(void) {
     FZ(@"FckZck 1.44: SKSave target=%p prologue=%08x %08x", (void *)fn, prologue[0], prologue[1]);
     MSHookFunction((void *)fn, (void *)&FZHookSKSaveFn, (void **)&FZOrigSKSaveFn);
     installed = (FZOrigSKSaveFn != NULL);
-    FZ(@"FckZck 1.44: SKSave hook %s (orig=%p)", installed ? @"INSTALLED" : @"FAILED", (void *)FZOrigSKSaveFn);
+    FZ(@"FckZck 1.44: SKSave hook %@ (orig=%p)", installed ? @"INSTALLED" : @"FAILED", (void *)FZOrigSKSaveFn);
     return installed;
 }
 
